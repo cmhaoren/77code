@@ -31,6 +31,10 @@ const endpoints = {
   openai: { url: "https://api.openai.com/v1/audio/transcriptions", model: "gpt-transcribe" },
   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
+  google: {
+    url: "https://generativelanguage.googleapis.com/v1beta/interactions",
+    model: "gemini-3.5-transcribe",
+  },
 };
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
@@ -40,6 +44,90 @@ const sameCredential = Schema.toEquivalence(SettingsSecretValue);
 const OpenRouterCatalog = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.optionalKey(Schema.String) })),
 });
+const GoogleTextPart = Schema.Struct({
+  type: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(Schema.String),
+});
+const GoogleInteractionResponse = Schema.Struct({
+  output_text: Schema.optionalKey(Schema.String),
+  outputs: Schema.optionalKey(Schema.Array(GoogleTextPart)),
+  steps: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        type: Schema.optionalKey(Schema.String),
+        content: Schema.optionalKey(Schema.Array(GoogleTextPart)),
+      }),
+    ),
+  ),
+});
+// Maps short ISO codes from `cloudSpeechLanguages` to Gemini 3.5 Transcribe BCP-47 tags.
+const GOOGLE_LANGUAGE_CODES: Readonly<Record<string, string>> = {
+  ar: "ar-EG",
+  bg: "bg-BG",
+  ca: "ca-ES",
+  cs: "cs-CZ",
+  da: "da-DK",
+  de: "de-DE",
+  el: "el-GR",
+  en: "en-US",
+  es: "es-419",
+  fa: "fa-IR",
+  fi: "fi-FI",
+  fr: "fr-FR",
+  hi: "hi-IN",
+  hr: "hr-HR",
+  hu: "hu-HU",
+  id: "id-ID",
+  it: "it-IT",
+  ja: "ja-JP",
+  ko: "ko-KR",
+  mk: "mk-MK",
+  ms: "ms-MY",
+  nl: "nl-NL",
+  pl: "pl-PL",
+  pt: "pt-BR",
+  ro: "ro-RO",
+  ru: "ru-RU",
+  sk: "sk-SK",
+  sv: "sv-SE",
+  th: "th-TH",
+  tr: "tr-TR",
+  uk: "uk-UA",
+  vi: "vi-VN",
+  zh: "cmn-Hans-CN",
+};
+
+function googleLanguageCode(language: string): string | undefined {
+  if (language === "auto") return undefined;
+  return GOOGLE_LANGUAGE_CODES[language] ?? (language.includes("-") ? language : undefined);
+}
+
+function extractGoogleTranscript(
+  response: typeof GoogleInteractionResponse.Type,
+): string | undefined {
+  if (typeof response.output_text === "string") return response.output_text;
+  if (response.steps !== undefined) {
+    return response.steps
+      .filter((step) => step.type === undefined || step.type === "model_output")
+      .flatMap((step) => step.content ?? [])
+      .filter(
+        (part) =>
+          (part.type === undefined || part.type === "text") && typeof part.text === "string",
+      )
+      .map((part) => part.text!)
+      .join("");
+  }
+  if (response.outputs !== undefined) {
+    return response.outputs
+      .filter(
+        (part) =>
+          (part.type === undefined || part.type === "text") && typeof part.text === "string",
+      )
+      .map((part) => part.text!)
+      .join("");
+  }
+  return undefined;
+}
 
 function wave(samples: Float32Array) {
   const buffer = new ArrayBuffer(44 + samples.length * 2);
@@ -104,6 +192,28 @@ function openRouterBody(model: string, audio: ArrayBuffer, language: string) {
   });
 }
 
+function googleBody(audio: ArrayBuffer, language: string, options: SpeechTranscriptionOptions) {
+  const languageCode = googleLanguageCode(language);
+  const vocabulary = speechRecognitionWords(
+    options.speechHints,
+    options.speechCustomWords.map(({ term }) => term),
+  );
+  const mode =
+    options.speechRemoveFillerWords && !options.speechCorrectionWord ? "smart" : "verbatim";
+  return HttpClientRequest.bodyJsonUnsafe({
+    model: endpoints.google.model,
+    store: false,
+    input: [{ type: "audio", data: Buffer.from(audio).toString("base64"), mime_type: "audio/wav" }],
+    generation_config: {
+      transcription_config: {
+        mode,
+        ...(languageCode ? { language_codes: [languageCode] } : {}),
+        ...(vocabulary.length > 0 ? { custom_vocabulary: vocabulary } : {}),
+      },
+    },
+  });
+}
+
 export class CloudSpeech extends Context.Service<
   CloudSpeech,
   {
@@ -133,10 +243,11 @@ export const layer = Layer.effect(
       Effect.map((value) => value.cloudSpeechCredentials),
     );
     const configured = credentials.pipe(
-      Effect.map(({ openai, xai, openrouter }) => ({
+      Effect.map(({ openai, xai, openrouter, google }) => ({
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
+        google: Boolean(google),
       })),
     );
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
@@ -212,10 +323,14 @@ export const layer = Layer.effect(
         if (!isApiKey(key)) return yield* unreadable();
         const audio = wave(samples);
         const request = HttpClientRequest.post(endpoints[provider].url).pipe(
-          HttpClientRequest.bearerToken(Redacted.make(key)),
+          provider === "google"
+            ? HttpClientRequest.setHeader("x-goog-api-key", key)
+            : HttpClientRequest.bearerToken(Redacted.make(key)),
           provider === "openrouter"
             ? openRouterBody(model!, audio, language)
-            : audioBody(provider, audio, language, options),
+            : provider === "google"
+              ? googleBody(audio, language, options)
+              : audioBody(provider, audio, language, options),
         );
         const unavailable = () => new CloudSpeechError({ provider, reason: "unavailable" });
         // A catalog fetch or vault lookup may have outlived the credential it started with.
@@ -226,21 +341,39 @@ export const layer = Layer.effect(
             reason: current ? "key-changed" : "missing-key",
           });
         const response = yield* execute(request).pipe(Effect.mapError(unavailable));
-        if (response.status < 200 || response.status >= 300)
+        if (response.status < 200 || response.status >= 300) {
+          const googleRejectedKey =
+            provider === "google" && response.status === 400
+              ? /API_KEY_INVALID|API key not valid/i.test(
+                  yield* response.text.pipe(Effect.orElseSucceed(() => "")),
+                )
+              : false;
           return yield* new CloudSpeechError({
             provider,
             reason:
               response.status === 429
                 ? "rate-limit"
-                : [401, 402, 403].includes(response.status)
+                : googleRejectedKey || [401, 402, 403].includes(response.status)
                   ? "rejected-key"
                   : response.status === 404 && provider === "openrouter"
                     ? "model-unavailable"
                     : "unavailable",
           });
-        const { text } = yield* HttpClientResponse.schemaBodyJson(
-          EnvironmentSpeechTranscriptionResult,
-        )(response).pipe(Effect.mapError(unavailable));
+        }
+        const text =
+          provider === "google"
+            ? yield* HttpClientResponse.schemaBodyJson(GoogleInteractionResponse)(response).pipe(
+                Effect.mapError(unavailable),
+                Effect.flatMap((parsed) => {
+                  const extracted = extractGoogleTranscript(parsed);
+                  return extracted === undefined
+                    ? Effect.fail(unavailable())
+                    : Effect.succeed(extracted);
+                }),
+              )
+            : (yield* HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
+                response,
+              ).pipe(Effect.mapError(unavailable))).text;
         const corrected = applySpeechAliases(text, options.speechCustomWords);
         return (
           options.speechRemoveFillerWords

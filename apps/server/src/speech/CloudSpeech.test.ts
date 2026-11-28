@@ -52,7 +52,12 @@ it.effect.each(["openai", "xai"] as const)("sends only to %s using its own saved
     yield* service.setKey(provider === "openai" ? "xai" : "openai", Redacted.make("other"));
     expect((yield* Effect.flip(transcribe()))._tag).toBe("CloudSpeechError");
     yield* service.setKey(provider, Redacted.make("chosen"));
-    expect(yield* service.configured).toEqual({ openai: true, xai: true, openrouter: false });
+    expect(yield* service.configured).toEqual({
+      openai: true,
+      xai: true,
+      openrouter: false,
+      google: false,
+    });
     yield* Effect.flip(transcribe(new Uint8Array(3)));
     expect(upstream).not.toHaveBeenCalled();
     expect(yield* transcribe()).toBe("hello");
@@ -204,4 +209,155 @@ it.effect("removing a key while a catalog read is pending prevents the upload", 
     expect(uploads).toEqual([]);
     expect(exit._tag).toBe("Failure");
   }),
+);
+
+it.effect(
+  "sends Google AI Studio audio to Interactions API with x-goog-api-key, mode, BCP-47 language, and custom vocabulary",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          status: "completed",
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "text", text: "你好，这是 七七 语音转写测试。" }],
+            },
+          ],
+        }),
+      );
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+            Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          ),
+        ),
+      );
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      const run = (overrides?: Partial<typeof DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS>) =>
+        service
+          .transcribe("google", pcm, {
+            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            ...overrides,
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "google",
+        reason: "missing-key",
+      });
+
+      yield* service.setKey("google", Redacted.make("google-fixture-key"));
+      expect((yield* service.configured).google).toBe(true);
+
+      const text = yield* run({
+        speechLanguage: "zh",
+        speechCustomWords: [{ term: "77 Code", aliases: ["七七"] }],
+        speechHints: ["Gemini 3.5 Transcribe"],
+        speechRemoveFillerWords: true,
+      });
+      expect(text).toBe("你好，这是 77 Code 语音转写测试。");
+
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/interactions");
+      expect(init?.redirect).toBe("error");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("x-goog-api-key")).toBe("google-fixture-key");
+      expect(headers.get("authorization")).toBeNull();
+      expect(headers.get("content-type")).toContain("application/json");
+
+      const body = JSON.parse(yield* Effect.promise(() => new Response(init?.body).text())) as {
+        model: string;
+        store: boolean;
+        input: Array<{ type: string; data: string; mime_type: string }>;
+        generation_config: {
+          transcription_config: {
+            mode: string;
+            language_codes?: string[];
+            custom_vocabulary?: string[];
+          };
+        };
+      };
+      expect(body).toMatchObject({
+        model: "gemini-3.5-transcribe",
+        store: false,
+        input: [{ type: "audio", mime_type: "audio/wav" }],
+        generation_config: {
+          transcription_config: {
+            mode: "smart",
+            language_codes: ["cmn-Hans-CN"],
+            custom_vocabulary: ["Gemini 3.5 Transcribe", "77 Code"],
+          },
+        },
+      });
+      const wav = Buffer.from(body.input[0]!.data, "base64");
+      expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+      expect(wav.readInt16LE(46)).toBe(16384);
+
+      // Verbatim mode when filler removal is disabled or a correction cue is configured; auto omits language_codes.
+      yield* run({ speechLanguage: "auto", speechRemoveFillerWords: false });
+      const verbatimBody = JSON.parse(
+        yield* Effect.promise(() => new Response(upstream.mock.calls[1]![1]?.body).text()),
+      ) as typeof body;
+      expect(verbatimBody.generation_config.transcription_config).toEqual({ mode: "verbatim" });
+
+      yield* run({
+        speechLanguage: "en",
+        speechRemoveFillerWords: true,
+        speechCorrectionWord: "sorry",
+      });
+      const correctionBody = JSON.parse(
+        yield* Effect.promise(() => new Response(upstream.mock.calls[2]![1]?.body).text()),
+      ) as typeof body;
+      expect(correctionBody.generation_config.transcription_config).toEqual({
+        mode: "verbatim",
+        language_codes: ["en-US"],
+      });
+
+      // Error mappings: 400 API_KEY_INVALID, 401, 403 -> rejected-key; 429 -> rate-limit.
+      upstream.mockResolvedValueOnce(
+        Response.json(
+          [
+            {
+              error: {
+                code: 400,
+                message: "API key not valid.",
+                details: [{ reason: "API_KEY_INVALID" }],
+              },
+            },
+          ],
+          { status: 400 },
+        ),
+      );
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "google",
+        reason: "rejected-key",
+      });
+
+      upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "google",
+        reason: "rejected-key",
+      });
+
+      upstream.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "google",
+        reason: "rejected-key",
+      });
+
+      upstream.mockResolvedValueOnce(new Response(null, { status: 429 }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "google",
+        reason: "rate-limit",
+      });
+
+      upstream.mockResolvedValueOnce(Response.json({ unexpected: true }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "google",
+        reason: "unavailable",
+      });
+    }),
 );
