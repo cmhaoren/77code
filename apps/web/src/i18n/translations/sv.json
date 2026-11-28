@@ -12472,5 +12472,10 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "37173a9369c57573": "Lås tråd",
+  "7afddd8262537776": "Lås upp tråd",
+  "0fa178d9aafe2e29": "Lås ({count})",
+  "77bb0ba043cf4c43": "Lås upp ({count})",
+  "358dc3e31ed4dd0e": "Den här tråden är låst. Lås upp den innan du arkiverar eller tar bort den."
 }

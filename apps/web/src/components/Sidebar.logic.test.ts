@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
+  buildBulkLockContextMenuItems,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
@@ -1809,5 +1810,43 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: viewedWeb,
       }),
     ).toBeNull();
+  });
+});
+
+describe("buildBulkLockContextMenuItems", () => {
+  it("shows lock and delete when no selected threads are locked", () => {
+    const items = buildBulkLockContextMenuItems({
+      lockedCount: 0,
+      unlockedCount: 3,
+      canDeleteUnlocked: true,
+    });
+    expect(items.map((item) => item.id)).toEqual(["lock", "delete"]);
+    expect(items[0]?.separatorBefore).toBe(true);
+    expect(items[1]?.disabled).toBe(false);
+  });
+
+  it("hides delete and shows only unlock when every selected thread is locked", () => {
+    const items = buildBulkLockContextMenuItems({
+      lockedCount: 2,
+      unlockedCount: 0,
+      canDeleteUnlocked: true,
+    });
+    expect(items.map((item) => item.id)).toEqual(["unlock"]);
+    expect(items[0]?.separatorBefore).toBe(true);
+  });
+
+  it("limits delete to unlocked threads in a mixed selection", () => {
+    const items = buildBulkLockContextMenuItems({
+      lockedCount: 1,
+      unlockedCount: 2,
+      canDeleteUnlocked: false,
+    });
+    expect(
+      items.map((item) => ({ id: item.id, label: item.label, disabled: item.disabled })),
+    ).toEqual([
+      { id: "lock", label: "Lock (2)", disabled: undefined },
+      { id: "unlock", label: "Unlock (1)", disabled: undefined },
+      { id: "delete", label: "Delete (2)", disabled: true },
+    ]);
   });
 });

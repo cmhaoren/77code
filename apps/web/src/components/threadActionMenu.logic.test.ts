@@ -79,4 +79,19 @@ describe("buildThreadActionMenuItems", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
   });
+
+  it("hides archive and delete while locked and restores them when unlocked", () => {
+    const unlockedIds = buildThreadActionMenuItems({ ...baseState, isLocked: false }).map(
+      (item) => item.id,
+    );
+    expect(unlockedIds.slice(-3)).toEqual(["lock", "archive", "delete"]);
+
+    const lockedItems = buildThreadActionMenuItems({ ...baseState, isLocked: true });
+    const lockedIds = lockedItems.map((item) => item.id);
+    expect(lockedIds).not.toContain("archive");
+    expect(lockedIds).not.toContain("delete");
+    expect(lockedIds).not.toContain("lock");
+    expect(lockedIds.at(-1)).toBe("unlock");
+    expect(lockedItems.at(-1)?.separatorBefore).toBe(true);
+  });
 });

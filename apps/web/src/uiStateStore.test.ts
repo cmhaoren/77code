@@ -2,6 +2,7 @@ import { ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  isThreadLocked,
   legacyProjectCwdPreferenceKey,
   markThreadUnread,
   markThreadVisited,
@@ -12,6 +13,7 @@ import {
   reorderProjects,
   resolveProjectExpanded,
   setProjectExpanded,
+  setThreadLocked,
   type UiState,
 } from "./uiStateStore";
 
@@ -21,6 +23,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectOrder: [],
     sidebarProjectScopeKeys: [],
     threadLastVisitedAtById: {},
+    threadLockedById: {},
     threadChangedFilesExpandedById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -92,6 +95,22 @@ describe("uiStateStore pure functions", () => {
 
     expect(next.projectOrder).toEqual([keyB, keyC, keyALocal, keyARemote]);
   });
+
+  it("locks and unlocks threads without retaining false entries", () => {
+    const key = "environment:thread-1";
+    const initial = makeUiState();
+    expect(isThreadLocked(initial, key)).toBe(false);
+    expect(setThreadLocked(initial, key, false)).toBe(initial);
+
+    const locked = setThreadLocked(initial, key, true);
+    expect(isThreadLocked(locked, key)).toBe(true);
+    expect(locked.threadLockedById).toEqual({ [key]: true });
+    expect(setThreadLocked(locked, key, true)).toBe(locked);
+
+    const unlocked = setThreadLocked(locked, key, false);
+    expect(isThreadLocked(unlocked, key)).toBe(false);
+    expect(unlocked.threadLockedById).toEqual({});
+  });
 });
 
 describe("parsePersistedState", () => {
@@ -105,6 +124,11 @@ describe("parsePersistedState", () => {
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
         invalid: "not-a-date",
+      },
+      threadLockedById: {
+        "environment:thread-1": true,
+        "environment:thread-2": false,
+        invalid: "yes" as unknown as boolean,
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       threadChangedFilesExpansionVersion: 2,
@@ -123,6 +147,9 @@ describe("parsePersistedState", () => {
       projectOrder: ["physical-b", "physical-a"],
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
+      },
+      threadLockedById: {
+        "environment:thread-1": true,
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
@@ -213,6 +240,9 @@ describe("uiStateStore persistence", () => {
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
+      threadLockedById: {
+        "environment:thread-1": true,
+      },
       threadChangedFilesExpandedById: {
         "environment:thread-1": {
           "turn-1": false,
@@ -234,6 +264,9 @@ describe("uiStateStore persistence", () => {
       projectOrder: ["physical-b", "physical-a"],
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
+      },
+      threadLockedById: {
+        "environment:thread-1": true,
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],

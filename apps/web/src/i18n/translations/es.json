@@ -12460,5 +12460,10 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "37173a9369c57573": "Bloquear hilo",
+  "7afddd8262537776": "Desbloquear hilo",
+  "0fa178d9aafe2e29": "Bloquear ({count})",
+  "77bb0ba043cf4c43": "Desbloquear ({count})",
+  "358dc3e31ed4dd0e": "Este hilo está bloqueado. Desbloquéalo antes de archivarlo o eliminarlo."
 }

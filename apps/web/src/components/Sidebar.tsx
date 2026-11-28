@@ -119,7 +119,7 @@ import {
   getSidebarProjectSettingsKey,
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
-import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
+import { isThreadLocked, resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -185,6 +185,7 @@ import {
   filterSidebarV2VisibleThreads,
   groupSidebarThreadsByProject,
   sidebarFolderExpansionKeys,
+  buildBulkLockContextMenuItems,
   buildBulkTitleRegenerationContextMenuItem,
   buildBulkUnpinContextMenuItem,
   deleteSelectedThreadEntries,
@@ -2345,8 +2346,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const pinnedSelectedThreads = selectedThreads.filter(
         (thread) => serverConfigs.has(thread.environmentId) && thread.pinnedAt != null,
       );
+      const uiState = useUiStateStore.getState();
+      const lockedSelectedThreads = selectedThreads.filter((thread) =>
+        isThreadLocked(uiState, threadShellKey(thread)),
+      );
+      const unlockedSelectedThreads = selectedThreads.filter(
+        (thread) => !isThreadLocked(uiState, threadShellKey(thread)),
+      );
       const unpinMenuItem = buildBulkUnpinContextMenuItem({
         pinnedCount: pinnedSelectedThreads.length,
+      });
+      const bulkLockAndDeleteItems = buildBulkLockContextMenuItems({
+        lockedCount: lockedSelectedThreads.length,
+        unlockedCount: unlockedSelectedThreads.length,
+        canDeleteUnlocked: canOperateThreads(unlockedSelectedThreads),
       });
       // Presets sync across environments, so the first selected thread's stand for all.
       const menuOpenedAt = new Date();
@@ -2400,12 +2413,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ]
               : []),
             { id: "mark-unread", label: gt("Mark unread ({count})", { count }) },
-            {
-              id: "delete",
-              label: gt("Delete ({count})", { count }),
-              destructive: true,
-              disabled: !canOperateThreads(selectedThreads),
-            },
+            ...bulkLockAndDeleteItems,
           ],
           position,
           source,
@@ -2424,9 +2432,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   );
                   return current && current.settledOverride !== "settled" ? [current] : [];
                 })
-              : selectedThreads;
+              : clicked.value === "delete"
+                ? unlockedSelectedThreads
+                : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
-      if (clicked.value !== "mark-unread" && !checkThreadOperations(actionTargets)) return;
+      if (
+        clicked.value !== "mark-unread" &&
+        clicked.value !== "lock" &&
+        clicked.value !== "unlock" &&
+        !checkThreadOperations(actionTargets)
+      )
+        return;
       if (clicked.value?.startsWith("snooze:")) {
         const preset =
           clicked.value === "snooze:custom"
@@ -2512,13 +2528,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         clearSelection();
         return;
       }
+      if (clicked.value === "lock") {
+        const setThreadLocked = useUiStateStore.getState().setThreadLocked;
+        for (const thread of unlockedSelectedThreads) {
+          setThreadLocked(threadShellKey(thread), true);
+        }
+        clearSelection();
+        return;
+      }
+      if (clicked.value === "unlock") {
+        const setThreadLocked = useUiStateStore.getState().setThreadLocked;
+        for (const thread of lockedSelectedThreads) {
+          setThreadLocked(threadShellKey(thread), false);
+        }
+        clearSelection();
+        return;
+      }
       if (clicked.value !== "delete") return;
+      const deletableThreadKeys = unlockedSelectedThreads.map((thread) => threadShellKey(thread));
+      if (deletableThreadKeys.length === 0) return;
       if (confirmThreadDelete) {
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
             [
               gt("{count, plural, one {Delete {count} thread?} other {Delete {count} threads?}}", {
-                count,
+                count: deletableThreadKeys.length,
               }),
               gt("This permanently clears conversation history for these threads."),
             ].join("\n"),
@@ -2529,7 +2563,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (
         !checkThreadOperations(
-          threadKeys.flatMap((threadKey) => {
+          deletableThreadKeys.flatMap((threadKey) => {
             const thread = threadByKeyRef.current.get(threadKey);
             return thread ? [thread] : [];
           }),
@@ -2537,7 +2571,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
         return;
       const { deletedThreadKeys, firstFailure } = await deleteSelectedThreadEntries({
-        entries: threadKeys.map((threadKey) => ({ threadKey })),
+        entries: deletableThreadKeys.map((threadKey) => ({ threadKey })),
         delete: async ({ threadKey }, deletedThreadKeys) => {
           const thread = threadByKeyRef.current.get(threadKey);
           if (!thread) return null;
@@ -2655,6 +2689,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const isSettled = settledThreadKeysRef.current.has(threadKey);
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
         const isPinned = thread.pinnedAt != null;
+        const isLocked = isThreadLocked(useUiStateStore.getState(), threadKey);
         const snoozePresets = resolveSnoozePresets(
           new Date(),
           timestampFormat,
@@ -2685,6 +2720,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                   : null,
               isPinned,
+              isLocked,
               isSettled,
               autoSettleEnabled: thread.autoSettleDisabledAt == null,
               isSnoozed,
@@ -2860,6 +2896,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "copy-thread-id":
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
+            return;
+          case "lock":
+          case "unlock":
+            useUiStateStore.getState().setThreadLocked(threadKey, clicked.value === "lock");
             return;
           case "archive": {
             if (confirmThreadArchive) {

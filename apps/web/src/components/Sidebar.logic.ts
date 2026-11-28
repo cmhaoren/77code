@@ -641,6 +641,43 @@ export function buildBulkUnpinContextMenuItem(input: {
   return { id: "unpin", label: m(msg("Unpin ({count})", { count: input.pinnedCount })) };
 }
 
+export function buildBulkLockContextMenuItems(
+  input: {
+    readonly lockedCount: number;
+    readonly unlockedCount: number;
+    readonly canDeleteUnlocked: boolean;
+  },
+  resolve: MessageResolver = m,
+): ReadonlyArray<ContextMenuItem<"lock" | "unlock" | "delete">> {
+  const items: Array<ContextMenuItem<"lock" | "unlock" | "delete">> = [];
+  if (input.unlockedCount > 0) {
+    items.push({
+      id: "lock",
+      label: resolve(msg("Lock ({count})", { count: input.unlockedCount })),
+      icon: "lock",
+      separatorBefore: true,
+    });
+  }
+  if (input.lockedCount > 0) {
+    items.push({
+      id: "unlock",
+      label: resolve(msg("Unlock ({count})", { count: input.lockedCount })),
+      icon: "lock-open",
+      separatorBefore: items.length === 0,
+    });
+  }
+  if (input.unlockedCount > 0) {
+    items.push({
+      id: "delete",
+      label: resolve(msg("Delete ({count})", { count: input.unlockedCount })),
+      destructive: true,
+      icon: "trash",
+      disabled: !input.canDeleteUnlocked,
+    });
+  }
+  return items;
+}
+
 export interface ThreadStatusPill {
   /** A `msg()` string; render it through `useMessages()`. */
   label: string;

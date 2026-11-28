@@ -49,7 +49,7 @@ import {
   readThreadShell,
   readThreadShells,
 } from "../state/entities";
-import { useUiStateStore } from "../uiStateStore";
+import { isThreadLocked, useUiStateStore } from "../uiStateStore";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
 import { clearThreadPreviewState } from "../previewStateStore";
@@ -74,6 +74,18 @@ export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveB
 ) {
   override get message(): string {
     return m(msg("Cannot archive while the provider is active."));
+  }
+}
+
+export class ThreadLockedError extends Schema.TaggedError<ThreadLockedError>()(
+  "ThreadLockedError",
+  {
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return m(msg("This thread is locked. Unlock it before archiving or deleting."));
   }
 }
 
@@ -287,6 +299,19 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
   return project !== null && isScratchProject(project, config.scratchWorkspaceRoot);
 }
 
+function threadLockedFailure(target: ScopedThreadRef) {
+  return isThreadLocked(useUiStateStore.getState(), scopedThreadKey(target))
+    ? AsyncResult.failure(
+        Cause.fail(
+          new ThreadLockedError({
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+          }),
+        ),
+      )
+    : null;
+}
+
 function threadOperationFailure(target: ScopedThreadRef) {
   return readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)
     ? null
@@ -408,6 +433,8 @@ export function useThreadActions() {
   };
 
   const archiveThread = async (target: ScopedThreadRef, opts: { onArchived?: () => void } = {}) => {
+    const lockedFailure = threadLockedFailure(target);
+    if (lockedFailure) return lockedFailure;
     const resolved = resolveThreadTarget(target);
     if (!resolved) return AsyncResult.success(undefined);
     const { thread, threadRef } = resolved;
@@ -467,6 +494,8 @@ export function useThreadActions() {
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
+    const lockedFailure = threadLockedFailure(target);
+    if (lockedFailure) return lockedFailure;
     const permissionFailure = threadOperationFailure(target);
     if (permissionFailure) return permissionFailure;
     const resolved = resolveThreadTarget(target);
@@ -1016,6 +1045,8 @@ export function useThreadActions() {
     );
 
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
+    const lockedFailure = threadLockedFailure(target);
+    if (lockedFailure) return lockedFailure;
     const permissionFailure = threadOperationFailure(target);
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();

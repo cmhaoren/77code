@@ -29,6 +29,8 @@ export type ThreadActionMenuId =
   | "copy-branch"
   | "copy-thread"
   | "copy-thread-id"
+  | "lock"
+  | "unlock"
   | "archive"
   | "delete";
 
@@ -104,6 +106,7 @@ export interface ThreadActionMenuState {
     readonly isActive: boolean;
   } | null;
   readonly isPinned: boolean;
+  readonly isLocked?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -138,6 +141,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-branch",
     "copy-thread",
     "copy-thread-id",
+    "lock",
+    "unlock",
   ].includes(action);
 }
 
@@ -294,19 +299,35 @@ export function buildThreadActionMenuItems(
       ],
     },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
-    {
-      id: "archive",
-      label: resolve(msg("Archive thread")),
-      icon: "archive",
-      disabled: state.isRunning,
-      separatorBefore: true,
-    },
-    {
-      id: "delete",
-      label: resolve(msg("Delete", { $context: "verb, delete the thread" })),
-      destructive: true,
-      icon: "trash",
-    },
+    ...(state.isLocked
+      ? [
+          {
+            id: "unlock" as const,
+            label: resolve(msg("Unlock thread")),
+            icon: "lock-open",
+            separatorBefore: true,
+          },
+        ]
+      : [
+          {
+            id: "lock" as const,
+            label: resolve(msg("Lock thread")),
+            icon: "lock",
+            separatorBefore: true,
+          },
+          {
+            id: "archive" as const,
+            label: resolve(msg("Archive thread")),
+            icon: "archive",
+            disabled: state.isRunning,
+          },
+          {
+            id: "delete" as const,
+            label: resolve(msg("Delete", { $context: "verb, delete the thread" })),
+            destructive: true,
+            icon: "trash",
+          },
+        ]),
   ];
   return state.canOperate
     ? items

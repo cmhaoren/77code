@@ -12564,5 +12564,10 @@
   "ea8af668965227f5": "No bound providers on selected environments.",
   "8a6702269eab1eef": "This week",
   "c869d7fd448a43fe": "This month",
-  "f711bf5de074cfaa": "Limits refresh manually to avoid background provider polling."
+  "f711bf5de074cfaa": "Limits refresh manually to avoid background provider polling.",
+  "37173a9369c57573": "Lock thread",
+  "7afddd8262537776": "Unlock thread",
+  "0fa178d9aafe2e29": "Lock ({count})",
+  "77bb0ba043cf4c43": "Unlock ({count})",
+  "358dc3e31ed4dd0e": "This thread is locked. Unlock it before archiving or deleting."
 }

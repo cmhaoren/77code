@@ -12465,5 +12465,10 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "37173a9369c57573": "Thread sperren",
+  "7afddd8262537776": "Thread entsperren",
+  "0fa178d9aafe2e29": "Sperren ({count})",
+  "77bb0ba043cf4c43": "Entsperren ({count})",
+  "358dc3e31ed4dd0e": "Dieser Thread ist gesperrt. Entsperre ihn vor dem Archivieren oder Löschen."
 }

@@ -12465,5 +12465,10 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "37173a9369c57573": "Bloquear conversa",
+  "7afddd8262537776": "Desbloquear conversa",
+  "0fa178d9aafe2e29": "Bloquear ({count})",
+  "77bb0ba043cf4c43": "Desbloquear ({count})",
+  "358dc3e31ed4dd0e": "Esta conversa está bloqueada. Desbloqueie-a antes de arquivar ou excluir."
 }

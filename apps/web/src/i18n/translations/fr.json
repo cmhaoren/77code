@@ -12465,5 +12465,10 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "37173a9369c57573": "Verrouiller le fil",
+  "7afddd8262537776": "Déverrouiller le fil",
+  "0fa178d9aafe2e29": "Verrouiller ({count})",
+  "77bb0ba043cf4c43": "Déverrouiller ({count})",
+  "358dc3e31ed4dd0e": "Ce fil est verrouillé. Déverrouillez-le avant de l’archiver ou de le supprimer."
 }
