@@ -32,7 +32,7 @@ import { cn } from "~/lib/utils";
 import { useMergedSettings } from "../../hooks/useSettings";
 import { getAppModelOptionsForInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
-import { useProjects, useVisibleThreadShells } from "../../state/entities";
+import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
@@ -101,6 +101,7 @@ function MemoStartDialogContent({
   const settings = useMergedSettings(serverSettings);
   const allProjects = useProjects();
   const allVisibleThreads = useVisibleThreadShells();
+  const delegatedUnderParent = useDelegatedUnderParent();
   const startMemo = useAtomCommand(serverEnvironment.memosStart, {
     label: "memo start",
     reportFailure: false,
@@ -117,11 +118,17 @@ function MemoStartDialogContent({
     envProjects,
     serverConfig?.scratchWorkspaceRoot ?? null,
   );
-  const allEnvThreads = filterSelectableMemoThreads(allVisibleThreads, environmentId);
+  const allEnvThreads = filterSelectableMemoThreads(
+    allVisibleThreads,
+    environmentId,
+    "",
+    delegatedUnderParent,
+  );
   const selectableThreads = filterSelectableMemoThreads(
     allVisibleThreads,
     environmentId,
     threadQuery,
+    delegatedUnderParent,
   );
   const effectiveSelectedThreadId: ThreadId | null =
     selectedThreadId !== null && selectableThreads.some((thread) => thread.id === selectedThreadId)

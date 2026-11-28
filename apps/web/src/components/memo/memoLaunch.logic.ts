@@ -1,12 +1,15 @@
 import {
   DEFAULT_MODEL_BY_PROVIDER,
+  type EnvironmentId,
   type Memo,
   type MemoStatus,
   type ModelSelection,
+  type OrchestrationV2ThreadShell,
   type ProjectId,
   type ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   getDescriptorStringValue,
@@ -14,6 +17,7 @@ import {
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   createModelSelection,
@@ -314,28 +318,41 @@ export function formatMemoBadgeCount(count: number): string | null {
   return count > 99 ? "99+" : String(count);
 }
 
+const EMPTY_DELEGATED_UNDER_PARENT: ReadonlySet<string> = new Set();
+
 export interface SelectableMemoThreadLike {
-  readonly id: string;
-  readonly environmentId?: string;
+  readonly id: ThreadId;
+  readonly environmentId: EnvironmentId;
   readonly projectId: string;
   readonly title: string;
   readonly archivedAt?: string | null;
   readonly deletedAt?: string | null;
+  readonly lineage: OrchestrationV2ThreadShell["lineage"];
   readonly updatedAt: string;
 }
 
 export function filterSelectableMemoThreads<TThread extends SelectableMemoThreadLike>(
   threads: ReadonlyArray<TThread>,
-  environmentId?: string | null,
+  environmentId?: EnvironmentId | null,
   query = "",
+  delegatedUnderParent: ReadonlySet<string> = EMPTY_DELEGATED_UNDER_PARENT,
 ): ReadonlyArray<TThread> {
   const normalizedQuery = query.trim().toLowerCase();
   return threads
     .filter((thread) => {
-      if (environmentId && thread.environmentId && thread.environmentId !== environmentId) {
+      if (environmentId && thread.environmentId !== environmentId) {
         return false;
       }
       if ((thread.archivedAt ?? null) !== null || (thread.deletedAt ?? null) !== null) {
+        return false;
+      }
+      if (
+        isShownUnderParent(
+          { environmentId: thread.environmentId, threadId: thread.id },
+          thread.lineage,
+          delegatedUnderParent,
+        )
+      ) {
         return false;
       }
       if (normalizedQuery.length > 0 && !thread.title.toLowerCase().includes(normalizedQuery)) {

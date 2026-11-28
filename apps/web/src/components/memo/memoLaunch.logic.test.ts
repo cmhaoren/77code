@@ -4,12 +4,15 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
   type Memo,
   type ModelSelection,
+  type OrchestrationV2ThreadShell,
   type ProviderOptionDescriptor,
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { describe, expect, it } from "vite-plus/test";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import {
@@ -475,61 +478,118 @@ describe("countActiveMemos, formatMemoBadgeCount & filterMemos", () => {
 });
 
 describe("filterSelectableMemoThreads", () => {
-  it("filters by environment, excludes archived/deleted threads, matches query, and sorts newest first", () => {
+  it("keeps only listed top-level threads in the environment, matches query, and sorts newest first", () => {
+    const env1 = EnvironmentId.make("env-1");
+    const env2 = EnvironmentId.make("env-2");
+    const rootId = ThreadId.make("t-newer");
+    const topLevelLineage = (id: ThreadId): OrchestrationV2ThreadShell["lineage"] => ({
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: id,
+    });
+    const subagentLineage: OrchestrationV2ThreadShell["lineage"] = {
+      parentThreadId: rootId,
+      relationshipToParent: "subagent",
+      rootThreadId: rootId,
+    };
+    const sideChatLineage: OrchestrationV2ThreadShell["lineage"] = {
+      parentThreadId: rootId,
+      relationshipToParent: null,
+      rootThreadId: rootId,
+      sideChat: true,
+    };
+    const delegatedChildId = ThreadId.make("t-delegated");
     const threads = [
       {
-        id: "t-older",
-        environmentId: "env-1",
+        id: ThreadId.make("t-older"),
+        environmentId: env1,
         projectId: "p-1",
         title: "Fix sidebar badge",
         archivedAt: null,
         deletedAt: null,
+        lineage: topLevelLineage(ThreadId.make("t-older")),
         updatedAt: "2026-11-26T08:00:00.000Z",
       },
       {
-        id: "t-newer",
-        environmentId: "env-1",
+        id: rootId,
+        environmentId: env1,
         projectId: "p-1",
         title: "Fix memo drawer images",
         archivedAt: null,
         deletedAt: null,
+        lineage: topLevelLineage(rootId),
         updatedAt: "2026-11-26T10:00:00.000Z",
       },
       {
-        id: "t-archived",
-        environmentId: "env-1",
+        id: ThreadId.make("t-subagent"),
+        environmentId: env1,
+        projectId: "p-1",
+        title: "Maintainability Reviewer",
+        archivedAt: null,
+        deletedAt: null,
+        lineage: subagentLineage,
+        updatedAt: "2026-11-26T10:30:00.000Z",
+      },
+      {
+        id: ThreadId.make("t-sidechat"),
+        environmentId: env1,
+        projectId: "p-1",
+        title: "Side chat note",
+        archivedAt: null,
+        deletedAt: null,
+        lineage: sideChatLineage,
+        updatedAt: "2026-11-26T10:40:00.000Z",
+      },
+      {
+        id: delegatedChildId,
+        environmentId: env1,
+        projectId: "p-1",
+        title: "Delegated child task",
+        archivedAt: null,
+        deletedAt: null,
+        lineage: topLevelLineage(delegatedChildId),
+        updatedAt: "2026-11-26T10:50:00.000Z",
+      },
+      {
+        id: ThreadId.make("t-archived"),
+        environmentId: env1,
         projectId: "p-1",
         title: "Fix archived thread",
         archivedAt: "2026-11-26T11:00:00.000Z",
         deletedAt: null,
+        lineage: topLevelLineage(ThreadId.make("t-archived")),
         updatedAt: "2026-11-26T11:00:00.000Z",
       },
       {
-        id: "t-deleted",
-        environmentId: "env-1",
+        id: ThreadId.make("t-deleted"),
+        environmentId: env1,
         projectId: "p-1",
         title: "Fix deleted thread",
         archivedAt: null,
         deletedAt: "2026-11-26T11:00:00.000Z",
+        lineage: topLevelLineage(ThreadId.make("t-deleted")),
         updatedAt: "2026-11-26T11:00:00.000Z",
       },
       {
-        id: "t-other-env",
-        environmentId: "env-2",
+        id: ThreadId.make("t-other-env"),
+        environmentId: env2,
         projectId: "p-2",
         title: "Fix remote thread",
         archivedAt: null,
         deletedAt: null,
+        lineage: topLevelLineage(ThreadId.make("t-other-env")),
         updatedAt: "2026-11-26T12:00:00.000Z",
       },
     ];
+    const delegatedUnderParent = new Set([
+      threadKey({ environmentId: env1, threadId: delegatedChildId }),
+    ]);
 
-    expect(filterSelectableMemoThreads(threads, "env-1").map((t) => t.id)).toEqual([
-      "t-newer",
-      "t-older",
-    ]);
-    expect(filterSelectableMemoThreads(threads, "env-1", "memo").map((t) => t.id)).toEqual([
-      "t-newer",
-    ]);
+    expect(
+      filterSelectableMemoThreads(threads, env1, "", delegatedUnderParent).map((t) => t.id),
+    ).toEqual([ThreadId.make("t-newer"), ThreadId.make("t-older")]);
+    expect(
+      filterSelectableMemoThreads(threads, env1, "memo", delegatedUnderParent).map((t) => t.id),
+    ).toEqual([ThreadId.make("t-newer")]);
   });
 });
