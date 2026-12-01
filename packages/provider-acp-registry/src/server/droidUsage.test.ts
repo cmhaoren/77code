@@ -98,7 +98,7 @@ describe("droidUsageReader", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "droid-usage-reader-" });
-        const projectDir = path.join(home, ".factory", "sessions", "-D-dstest");
+        const projectDir = path.join(home, ".factory", "sessions", "-D-workspace");
         yield* fileSystem.makeDirectory(projectDir, { recursive: true });
 
         const parentMtimeMs = Date.parse("2026-08-10T10:00:00.000Z");
@@ -250,7 +250,7 @@ describe("droidUsageReader", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "droid-usage-skip-" });
-        const projectDir = path.join(home, ".factory", "sessions", "-D-dstest");
+        const projectDir = path.join(home, ".factory", "sessions", "-D-workspace");
         yield* fileSystem.makeDirectory(projectDir, { recursive: true });
 
         const recentMtimeSec = Date.parse("2026-08-10T10:00:00.000Z") / 1000;

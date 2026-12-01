@@ -64,13 +64,13 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDroidSessionUsage", (it) => {
         prefix: "droid-usage-slug-",
       });
       yield* writeSettings(
-        path.join(factoryDir, "sessions", "-D-dstest"),
+        path.join(factoryDir, "sessions", "-D-workspace"),
         JSON.stringify(settings()),
       );
 
       const usage = yield* readDroidSessionUsage({
         sessionId,
-        cwd: "D:\\dstest",
+        cwd: "D:\\workspace",
         environment: { FACTORY_HOME: factoryDir },
       });
 
@@ -128,16 +128,16 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDroidSessionUsage", (it) => {
       const factoryDir = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "droid-usage-malformed-",
       });
-      yield* writeSettings(path.join(factoryDir, "sessions", "-D-dstest"), "{ not json");
+      yield* writeSettings(path.join(factoryDir, "sessions", "-D-workspace"), "{ not json");
 
       const malformed = yield* readDroidSessionUsage({
         sessionId,
-        cwd: "D:\\dstest",
+        cwd: "D:\\workspace",
         environment: { FACTORY_HOME: factoryDir },
       });
       const missing = yield* readDroidSessionUsage({
         sessionId: "missing-session",
-        cwd: "D:\\dstest",
+        cwd: "D:\\workspace",
         environment: { FACTORY_HOME: factoryDir },
       });
 
@@ -149,14 +149,14 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDroidSessionUsage", (it) => {
 
 describe("droidSessionSlug", () => {
   it("encodes a Windows path the way Droid names session directories", () => {
-    expect(droidSessionSlug("D:\\dstest")).toBe("-D-dstest");
+    expect(droidSessionSlug("D:\\workspace")).toBe("-D-workspace");
     expect(droidSessionSlug("C:/Users/me/project")).toBe("-C-Users-me-project");
     expect(droidSessionSlug("relative")).toBe("-relative");
   });
 
   it("ignores trailing separators so the same project resolves to one directory", () => {
-    expect(droidSessionSlug("D:\\dstest\\")).toBe("-D-dstest");
-    expect(droidSessionSlug("D:\\dstest\\\\")).toBe("-D-dstest");
+    expect(droidSessionSlug("D:\\workspace\\")).toBe("-D-workspace");
+    expect(droidSessionSlug("D:\\workspace\\\\")).toBe("-D-workspace");
     expect(droidSessionSlug("C:/Users/me/project/")).toBe("-C-Users-me-project");
     expect(droidSessionSlug("/home/me/project/")).toBe("-home-me-project");
   });

@@ -32,7 +32,7 @@ const ledgerSession = {
   type: "session",
   version: 4,
   id: sessionId,
-  cwd: "D:\\dstest",
+  cwd: "D:\\workspace",
 } as const;
 const ledgerAssistantMessage = {
   type: "assistant/message",
@@ -95,7 +95,7 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDshSessionUsage", (it) => {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const dshHome = yield* fileSystem.makeTempDirectoryScoped({ prefix: "dsh-usage-frames-" });
-      const projectKey = dshProjectKey("D:\\dstest");
+      const projectKey = dshProjectKey("D:\\workspace");
       expect(projectKey).not.toBeNull();
       yield* writeLedger(
         path.join(dshHome, "sessions", projectKey!, dshEncodeSegment(sessionId)),
@@ -105,7 +105,7 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDshSessionUsage", (it) => {
 
       const usage = yield* readDshSessionUsage({
         sessionId,
-        cwd: "D:\\dstest",
+        cwd: "D:\\workspace",
         environment: { DSH_HOME: dshHome },
       });
 
@@ -126,7 +126,7 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDshSessionUsage", (it) => {
         complete,
         tail.subarray(0, Math.max(1, Math.floor(tail.length / 2))),
       ]);
-      const projectKey = dshProjectKey("D:\\dstest")!;
+      const projectKey = dshProjectKey("D:\\workspace")!;
       yield* writeLedger(
         path.join(dshHome, "sessions", projectKey, dshEncodeSegment(sessionId)),
         "session.v4.jsonl.zstd",
@@ -135,7 +135,7 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDshSessionUsage", (it) => {
 
       const usage = yield* readDshSessionUsage({
         sessionId,
-        cwd: "D:\\dstest",
+        cwd: "D:\\workspace",
         environment: { DSH_HOME: dshHome },
       });
 
@@ -232,10 +232,10 @@ it.layer(Layer.mergeAll(NodeServices.layer))("readDshSessionUsage", (it) => {
 
 describe("dshProjectKey", () => {
   it("encodes a Windows path the way DSH names session directories", () => {
-    expect(dshProjectKey("C:\\Users\\老张\\Desktop\\huibao")).toBe(
-      "--C-Users-~8001~5F20-Desktop-huibao--",
+    expect(dshProjectKey("C:\\Users\\测试\\Desktop\\demo")).toBe(
+      "--C-Users-~6D4B~8BD5-Desktop-demo--",
     );
-    expect(dshProjectKey("D:\\dstest")).toBe("--D-dstest--");
+    expect(dshProjectKey("D:\\workspace")).toBe("--D-workspace--");
     expect(dshProjectKey("D:\\新建文件夹")).toBe("--D-~65B0~5EFA~6587~4EF6~5939--");
   });
 
@@ -251,7 +251,7 @@ describe("dshEncodeSegment", () => {
     expect(dshEncodeSegment(".")).toBe("~002E");
     expect(dshEncodeSegment("..")).toBe("~002E~002E");
     expect(dshEncodeSegment("session-abc_1.2")).toBe("session-abc_1.2");
-    expect(dshEncodeSegment("老张")).toBe("~8001~5F20");
+    expect(dshEncodeSegment("测试")).toBe("~6D4B~8BD5");
   });
 });
 

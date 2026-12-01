@@ -49,10 +49,10 @@ const clampCount = (value: number | null | undefined): number =>
   typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 
 /**
- * Droid names a session's directory after its cwd: `D:\dstest` becomes `-D-dstest`.
+ * Droid names a session's directory after its cwd: `D:\workspace` becomes `-D-workspace`.
  *
- * Trailing separators are dropped first, so a project opened as `D:\dstest\`
- * resolves to the same directory as `D:\dstest`. A path that is only separators
+ * Trailing separators are dropped first, so a project opened as `D:\workspace\`
+ * resolves to the same directory as `D:\workspace`. A path that is only separators
  * (`/`, `\`) has no project component and reads as `null`.
  */
 export function droidSessionSlug(cwd: string): string | null {

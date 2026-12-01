@@ -4264,7 +4264,7 @@ describe("UsageService", () => {
         const { transcript, home } = yield* setup;
         const codexDir = NodePath.join(home, "codex", "sessions");
         const grokDir = NodePath.join(home, "grok");
-        const factorySessionsDir = NodePath.join(home, "factory-home", "sessions", "-D-dstest");
+        const factorySessionsDir = NodePath.join(home, "factory-home", "sessions", "-D-workspace");
         const droidSettingsPath = NodePath.join(factorySessionsDir, "droid-sess-1.settings.json");
         const mtimeSec = Date.parse("2026-08-01T10:00:00Z") / 1000;
 

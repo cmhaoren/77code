@@ -68,7 +68,7 @@ export function dshEncodeSegment(raw: string): string {
 
 /**
  * DSH names a project's session directory after its cwd, so
- * `C:\Users\老张\Desktop\huibao` becomes `--C-Users-~8001~5F20-Desktop-huibao--`.
+ * `C:\Users\测试\Desktop\demo` becomes `--C-Users-~6D4B~8BD5-Desktop-demo--`.
  *
  * Separator runs collapse to one `-`; a cwd with no surviving characters is `null`.
  */

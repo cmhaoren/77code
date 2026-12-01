@@ -536,7 +536,7 @@ describe("ThreadSessionStatsQuery", () => {
       const factoryDir = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "thread-session-stats-",
       });
-      const sessionDir = path.join(factoryDir, "sessions", "-D-dstest");
+      const sessionDir = path.join(factoryDir, "sessions", "-D-workspace");
       yield* fileSystem.makeDirectory(sessionDir, { recursive: true });
       yield* fileSystem.writeFileString(
         path.join(sessionDir, "droid-session-1.settings.json"),
@@ -635,7 +635,7 @@ describe("ThreadSessionStatsQuery", () => {
         path.join(sessionDir, "session.v4.jsonl.zstd"),
         Buffer.concat([
           frame([
-            { type: "session", version: 4, id: sessionId, cwd: "D:\\dstest" },
+            { type: "session", version: 4, id: sessionId, cwd: "D:\\workspace" },
             { type: "step/start", seq: 0, time: 1_000, data: { turn: 1, step: 1 } },
           ]),
           frame([
