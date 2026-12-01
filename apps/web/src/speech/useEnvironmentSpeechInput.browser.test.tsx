@@ -930,7 +930,7 @@ it.each([
   },
 );
 
-it("sends the project's vocabulary and name as hints, and the cue only with cleanup on", async () => {
+it("sends the project's vocabulary without injecting project name or cue as hints", async () => {
   setup({ destination: "env-a" });
   mocks.settings.speechCustomWords = [{ term: "Effect", aliases: ["a fact"] }];
   mocks.settings.speechCorrectionWord = "scratch that";
@@ -942,14 +942,14 @@ it("sends the project's vocabulary and name as hints, and the cue only with clea
   expect(mocks.recordingOptions.at(-1)?.speechCustomWords).toEqual([
     { term: "effect", aliases: ["affect"] },
   ]);
-  expect(mocks.recordingOptions.at(-1)?.speechHints).toEqual(["Acme App"]);
+  expect(mocks.recordingOptions.at(-1)?.speechHints).toBeUndefined();
   expect(mocks.cleanupCalls).toEqual([]);
 
   chooseTranscriptCleanup(true);
   await screen.rerender(<Probe projectId="proj-1" projectName="Acme App" />);
   await act(() => mocks.voice.start());
   await act(() => mocks.voice.stop());
-  expect(mocks.recordingOptions.at(-1)?.speechHints).toEqual(["scratch that", "Acme App"]);
+  expect(mocks.recordingOptions.at(-1)?.speechHints).toBeUndefined();
   expect(mocks.cleanupOptions.at(-1)).toMatchObject({
     speechCorrectionWord: "scratch that",
     speechCustomWords: [{ term: "effect", aliases: ["affect"] }],
@@ -959,7 +959,7 @@ it("sends the project's vocabulary and name as hints, and the cue only with clea
   await act(() => mocks.voice.start());
   await act(() => mocks.voice.stop());
   expect(mocks.recordingOptions.at(-1)?.speechCorrectionWord).toBeUndefined();
-  expect(mocks.recordingOptions.at(-1)?.speechHints).not.toContain("scratch that");
+  expect(mocks.recordingOptions.at(-1)?.speechHints).toBeUndefined();
 });
 
 it("shares one status probe per destination across every mounted editor", async () => {
