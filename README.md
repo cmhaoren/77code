@@ -284,7 +284,7 @@ When you run 3–5 coding agents on one machine, skills drift fast. `/settings/s
 
 - **Pure-Token Local Usage + Per-Provider Manual Limits:** Dropped unreliable dollar estimates and external price lookups. View real local tokens by calendar **Today / Week / Month** with expandable model breakdowns; in **Limits**, every provider card has its own **Refresh** button — refresh Codex/Claude/DSH without touching Antigravity.
 - **Thread Lock (Anti-Accidental Delete):** Lock important long-running threads with one click — Archive and Delete disappear from context menus and bulk actions while locked.
-- **Cloud Voice Input (`gemini-3.5-transcribe`):** Added Google AI Studio alongside OpenAI / xAI / OpenRouter (BYOK) with smart filler-word cleanup and zero hidden project-name prompt pollution.
+- **Cloud Voice Input (`gemini-3.5-transcribe`):** Added Google AI Studio alongside OpenAI / xAI / OpenRouter — plug in your own API key to get smart filler-word cleanup with zero hidden project-name prompt pollution. _(If you're on a Google AI plan, definitely try this with your AI Studio free credits — welcome to the era of talking your code into existence.)_
 - **Factory Droid Deep Integration:** Native subscription Limits (with `FACTORY_HOME_OVERRIDE` support) plus local session token accounting that never double-counts child subagents.
 
 </td>
@@ -292,7 +292,7 @@ When you run 3–5 coding agents on one machine, skills drift fast. `/settings/s
 
 - **纯本地 Token 用量 + 各提供商独立手动 Limits：** 砍掉算不准的美元估值和外部价格表拉取，按自然日历 **今日 / 本周 / 本月** 展开看各家模型真实 Token；Limits 页取消一键全刷，**每个提供商卡片各自独立点刷新**，查 Codex / Claude / DSH 绝不连带碰反重力。
 - **会话防误删锁（Thread Lock）：** 重要主力长会话一键上锁，锁定后右键菜单和批量操作里的归档/删除直接隐藏，专治手滑。
-- **云端语音转写（支持 Google AI Studio）：** 新增 Google `gemini-3.5-transcribe`（自带 Key 即用，支持智能去语气词顺句），且去掉了向转写偷偷塞项目名的脏提示词。
+- **云端语音转写（支持 Google AI Studio）：** 新增 Google `gemini-3.5-transcribe`（填入自己的 API Key 即用，支持智能去语气词顺句），且去掉了向转写偷偷塞项目名的脏提示词。（订阅谷歌 AI 的，强烈推荐用 AI Studio 的赠金来体验下，进入口喷代码的时代）
 - **Factory Droid 深度接入：** 补齐原生订阅 Limits 进度条（兼容 `FACTORY_HOME_OVERRIDE` 多实例）和纯本地 Token 账本，只算自身用量不重复累加子会话。
 
 </td>
