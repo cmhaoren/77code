@@ -18,10 +18,6 @@ import {
 } from "lucide-react";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as Cause from "effect/Cause";
-import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -77,6 +73,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageLimitsSection } from "./UsageLimits";
+import type { LimitRefreshTarget } from "./UsageLimitsPooled";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { UsageModelDialog, type UsageDialogModel } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
@@ -200,7 +197,6 @@ export function UsagePage() {
   const refreshingRef = useRef(false);
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
   );
@@ -277,25 +273,25 @@ export function UsagePage() {
     if (nextMetric === "limits") setLimitsNow(Date.now());
     updatePreferences({ metric: nextMetric });
   };
-  const refreshLimits = (automatic = false) =>
-    // Settled so the timestamp still advances when a refresh throws.
-    settlePromise(() =>
-      Promise.all(
-        Array.from(presentations, ([environmentId, presentation]) => {
-          if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
-          if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
-            return refreshUsageLimits(
-              environmentId,
-              () => refreshProviders({ environmentId, input: {} }),
-              automatic,
-            );
-          }
-        }),
+  const [refreshingLimitGroups, setRefreshingLimitGroups] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const refreshingLimitGroupsRef = useRef<Set<string>>(new Set());
+
+  const refreshLimitGroup = (groupId: string, targets: readonly LimitRefreshTarget[]) => {
+    if (targets.length === 0 || refreshingLimitGroupsRef.current.has(groupId)) return;
+    refreshingLimitGroupsRef.current.add(groupId);
+    setRefreshingLimitGroups(new Set(refreshingLimitGroupsRef.current));
+    void Promise.allSettled(
+      targets.map(({ environmentId, instanceId }) =>
+        refreshProviders({ environmentId, input: { instanceId } }),
       ),
-    ).then((result) => {
+    ).finally(() => {
+      refreshingLimitGroupsRef.current.delete(groupId);
+      setRefreshingLimitGroups(new Set(refreshingLimitGroupsRef.current));
       setLimitsNow(Date.now());
-      if (!AsyncResult.isSuccess(result)) throw Cause.squash(result.cause);
     });
+  };
   const onUsageKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
@@ -324,17 +320,7 @@ export function UsagePage() {
   }, []);
 
   const refreshWindow = () => {
-    if (refreshingRef.current) return;
-
-    if (showingLimits) {
-      refreshingRef.current = true;
-      setIsRefreshing(true);
-      void refreshLimits().finally(() => {
-        refreshingRef.current = false;
-        setIsRefreshing(false);
-      });
-      return;
-    }
+    if (refreshingRef.current || showingLimits) return;
     const nextWindow = makeUsageWindow(period);
     if (
       nextWindow.sinceDay !== window.sinceDay ||
@@ -448,16 +434,18 @@ export function UsagePage() {
             </Toggle>
           ))}
         </ToggleGroup>
-        <Button
-          onClick={refreshWindow}
-          aria-label={showingLimits ? gt("Refresh limits") : gt("Refresh usage")}
-          aria-busy={isRefreshing}
-          disabled={isRefreshing || (!showingLimits && !canReadDiagnostics)}
-          size="icon-sm"
-          variant="ghost"
-        >
-          <RefreshIcon size="sm" refreshing={isRefreshing} />
-        </Button>
+        {showingLimits ? null : (
+          <Button
+            onClick={refreshWindow}
+            aria-label={gt("Refresh usage")}
+            aria-busy={isRefreshing}
+            disabled={isRefreshing || !canReadDiagnostics}
+            size="icon-sm"
+            variant="ghost"
+          >
+            <RefreshIcon size="sm" refreshing={isRefreshing} />
+          </Button>
+        )}
       </div>
       <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
         {showingLimits ? null : (
@@ -506,16 +494,18 @@ export function UsagePage() {
             ))}
           </SelectPopup>
         </Select>
-        <Button
-          onClick={refreshWindow}
-          aria-label={showingLimits ? gt("Refresh limits") : gt("Refresh usage")}
-          aria-busy={isRefreshing}
-          disabled={isRefreshing || (!showingLimits && !canReadDiagnostics)}
-          size="icon-sm"
-          variant="ghost"
-        >
-          <RefreshIcon size="sm" refreshing={isRefreshing} />
-        </Button>
+        {showingLimits ? null : (
+          <Button
+            onClick={refreshWindow}
+            aria-label={gt("Refresh usage")}
+            aria-busy={isRefreshing}
+            disabled={isRefreshing || !canReadDiagnostics}
+            size="icon-sm"
+            variant="ghost"
+          >
+            <RefreshIcon size="sm" refreshing={isRefreshing} />
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -549,20 +539,13 @@ export function UsagePage() {
                   <span>
                     <T>Limits refresh manually to avoid background provider polling.</T>
                   </span>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={refreshWindow}
-                    disabled={isRefreshing}
-                  >
-                    <RefreshIcon size="xs" refreshing={isRefreshing} />
-                    <T>Refresh limits</T>
-                  </Button>
                 </div>
                 <UsageLimitsSection
                   selectedEnvironmentIds={selectedEnvironmentIds}
                   hiddenProviders={effectiveHiddenProviders}
                   now={limitsNow}
+                  refreshingGroupIds={refreshingLimitGroups}
+                  onRefreshGroup={refreshLimitGroup}
                 />
               </>
             ) : shown === null ? (

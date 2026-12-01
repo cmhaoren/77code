@@ -1,3 +1,4 @@
+import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_URL,
   collectLimitAccounts,
@@ -25,6 +26,8 @@ import {
   useRef,
   useState,
 } from "react";
+
+import { RefreshIcon } from "~/components/ui/refresh-icon";
 
 import { ensureLocalApi } from "../../localApi";
 import { usePrimarySettings } from "../../hooks/useSettings";
@@ -684,18 +687,132 @@ function PoolWindowRow({
   );
 }
 
-function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: number }) {
+export interface LimitRefreshTarget {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+}
+
+interface PendingLimitGroup {
+  readonly id: string;
+  readonly driver: ServerProvider["driver"];
+  readonly label: string;
+  readonly iconUrl?: string | undefined;
+  readonly failedMessage?: string | undefined;
+  readonly targets: readonly LimitRefreshTarget[];
+}
+
+function collectPoolRefreshTargets(
+  presentations: Parameters<typeof collectLimitAccounts>[0],
+  pool: Pick<LimitPool, "id" | "driver">,
+): readonly LimitRefreshTarget[] {
+  const seen = new Set<string>();
+  const targets: LimitRefreshTarget[] = [];
+  for (const [environmentId, presentation] of presentations) {
+    for (const provider of presentation.serverConfig?.providers ?? []) {
+      if (!provider.enabled || !provider.installed) continue;
+      if (provider.driver !== pool.driver) continue;
+      const groupId = provider.usageLimits?.group?.id ?? provider.driver;
+      if (groupId !== pool.id) continue;
+      const key = `${environmentId}:${provider.instanceId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ environmentId, instanceId: provider.instanceId });
+    }
+  }
+  return targets;
+}
+
+function isManualUnprobedProvider(provider: ServerProvider): boolean {
+  if (provider.usageLimits !== undefined) return false;
+  if (provider.driver !== "antigravity") return false;
+  if (provider.auth.status === "unauthenticated") return false;
+  if (provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform") {
+    return false;
+  }
+  return true;
+}
+
+function collectPendingLimitGroups(
+  presentations: Parameters<typeof collectLimitAccounts>[0],
+  shownPoolIds: ReadonlySet<string>,
+): readonly PendingLimitGroup[] {
+  const groups = new Map<
+    string,
+    {
+      readonly id: string;
+      readonly driver: ServerProvider["driver"];
+      readonly label: string;
+      readonly iconUrl?: string | undefined;
+      failedMessage?: string | undefined;
+      readonly targets: LimitRefreshTarget[];
+      readonly seenTargets: Set<string>;
+    }
+  >();
+  for (const [environmentId, presentation] of presentations) {
+    for (const provider of presentation.serverConfig?.providers ?? []) {
+      if (!provider.enabled || !provider.installed) continue;
+      const isFailed = provider.usageLimits?.unavailable?.reason === "probeFailed";
+      if (!isManualUnprobedProvider(provider) && !isFailed) continue;
+      const groupId = provider.usageLimits?.group?.id ?? provider.driver;
+      if (shownPoolIds.has(groupId)) continue;
+      const targetKey = `${environmentId}:${provider.instanceId}`;
+      const existing = groups.get(groupId);
+      if (existing) {
+        if (!existing.seenTargets.has(targetKey)) {
+          existing.seenTargets.add(targetKey);
+          existing.targets.push({ environmentId, instanceId: provider.instanceId });
+        }
+        if (!existing.failedMessage && isFailed) {
+          existing.failedMessage = provider.usageLimits?.unavailable?.message;
+        }
+        continue;
+      }
+      const label =
+        provider.usageLimits?.group?.label ??
+        providerClients.get(provider.driver)?.label ??
+        provider.displayName ??
+        String(provider.driver);
+      groups.set(groupId, {
+        id: groupId,
+        driver: provider.driver,
+        label,
+        iconUrl: provider.iconUrl,
+        ...(isFailed ? { failedMessage: provider.usageLimits?.unavailable?.message } : {}),
+        targets: [{ environmentId, instanceId: provider.instanceId }],
+        seenTargets: new Set([targetKey]),
+      });
+    }
+  }
+  return [...groups.values()].map(({ seenTargets: _seen, ...group }) => group);
+}
+
+function PoolSection({
+  pool,
+  now,
+  refreshTargets,
+  refreshing,
+  onRefresh,
+}: {
+  readonly pool: LimitPool;
+  readonly now: number;
+  readonly refreshTargets: readonly LimitRefreshTarget[];
+  readonly refreshing: boolean;
+  readonly onRefresh?:
+    | ((groupId: string, targets: readonly LimitRefreshTarget[]) => void)
+    | undefined;
+}) {
   const color = barColor(pool.driver, pool.id);
   const label =
     pool.accounts[0]?.limits.group?.label ?? providerClients.get(pool.driver)?.label ?? pool.title;
   const windows = displayLimitWindows(pool);
+  const gt = useGT();
   const m = useMessages();
   return (
     <section
       data-slot="usage-limit-pool"
       className="overflow-hidden rounded-lg border border-border/60 bg-card/30"
     >
-      <header className="flex items-center gap-1.5 border-b border-border/50 bg-muted/30 px-3 py-1.5">
+      <header className="flex items-center justify-between gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
         <h2 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
           <ProviderInstanceIcon
             driverKind={pool.driver}
@@ -708,6 +825,21 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
           />
           <span className="truncate">{label}</span>
         </h2>
+        {onRefresh && refreshTargets.length > 0 ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            disabled={refreshing}
+            aria-busy={refreshing}
+            aria-label={gt("Refresh {provider} provider status", { provider: label })}
+            onClick={() => onRefresh(pool.id, refreshTargets)}
+            className="shrink-0"
+          >
+            <RefreshIcon size="xs" refreshing={refreshing} />
+            <T>Refresh</T>
+          </Button>
+        ) : null}
       </header>
       <div className="divide-y divide-border/40">
         {windows.map((window) => {
@@ -729,23 +861,91 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
   );
 }
 
+function PendingPoolSection({
+  group,
+  refreshing,
+  onRefresh,
+}: {
+  readonly group: PendingLimitGroup;
+  readonly refreshing: boolean;
+  readonly onRefresh: (groupId: string, targets: readonly LimitRefreshTarget[]) => void;
+}) {
+  const gt = useGT();
+  return (
+    <section
+      data-slot="usage-limit-pool"
+      className="overflow-hidden rounded-lg border border-border/60 bg-card/30"
+    >
+      <header className="flex items-center justify-between gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
+        <h2 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
+          <ProviderInstanceIcon
+            driverKind={group.driver}
+            displayName={group.label}
+            acpRegistryAgentId={acpRegistryAgentIdForLimitGroup(group.id)}
+            acpRegistryIconUrl={group.iconUrl}
+            indicatorBackground="var(--background)"
+            className="size-4 shrink-0"
+            iconClassName="size-3.5 text-foreground/80"
+          />
+          <span className="truncate">{group.label}</span>
+        </h2>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost-muted"
+          disabled={refreshing}
+          aria-busy={refreshing}
+          aria-label={gt("Refresh {provider} provider status", { provider: group.label })}
+          onClick={() => onRefresh(group.id, group.targets)}
+          className="shrink-0"
+        >
+          <RefreshIcon size="xs" refreshing={refreshing} />
+          <T>Refresh</T>
+        </Button>
+      </header>
+      <div className="px-3 py-2 text-xs text-muted-foreground">
+        {group.failedMessage ? (
+          group.failedMessage
+        ) : (
+          <span>
+            <T>Limits refresh manually to avoid background provider polling.</T>
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function UsageLimitsPooled({
   presentations,
   now,
+  refreshingGroupIds,
+  onRefreshGroup,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
+  readonly refreshingGroupIds?: ReadonlySet<string> | undefined;
+  readonly onRefreshGroup?:
+    | ((groupId: string, targets: readonly LimitRefreshTarget[]) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
+  const shownPoolIds = new Set(pools.map((pool) => pool.id));
+  const pendingGroups = onRefreshGroup
+    ? collectPendingLimitGroups(presentations, shownPoolIds)
+    : [];
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
   return (
     <div className="flex flex-col gap-3">
-      {pools.length === 0 && notices.length === 0 && externalLinks.length === 0 ? (
+      {pools.length === 0 &&
+      pendingGroups.length === 0 &&
+      notices.length === 0 &&
+      externalLinks.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           <T>No provider on the selected environments reports subscription limits.</T>
         </p>
@@ -753,10 +953,26 @@ export function UsageLimitsPooled({
       <SegmentPopoverContext value={segmentPopover}>
         {pools.map((pool) => (
           <Fragment key={pool.id}>
-            <PoolSection pool={pool} now={now} />
+            <PoolSection
+              pool={pool}
+              now={now}
+              refreshTargets={collectPoolRefreshTargets(presentations, pool)}
+              refreshing={refreshingGroupIds?.has(pool.id) ?? false}
+              onRefresh={onRefreshGroup}
+            />
           </Fragment>
         ))}
       </SegmentPopoverContext>
+      {onRefreshGroup
+        ? pendingGroups.map((group) => (
+            <PendingPoolSection
+              key={group.id}
+              group={group}
+              refreshing={refreshingGroupIds?.has(group.id) ?? false}
+              onRefresh={onRefreshGroup}
+            />
+          ))
+        : null}
       <Popover handle={segmentPopover} actionsRef={segmentPopoverActions}>
         {({ payload }) =>
           payload ? (

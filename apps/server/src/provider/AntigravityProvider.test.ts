@@ -759,8 +759,10 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         };
         const usage = yield* Ref.make(limits);
         const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
-        const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
         yield* harness.initialize;
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.provider.snapshot.refresh;
         expect((yield* published)?.usageLimits).toEqual(limits);
         // The second health check is the one the failed background read triggers.
         const checks = yield* Ref.make(0);
@@ -797,6 +799,35 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       }),
   );
 
+  it.effect(
+    "skips automatic quota reads on startup, session start, and post-turn refreshUsage until manual refresh",
+    () =>
+      Effect.gen(function* () {
+        const reads = yield* Ref.make(0);
+        const limits = {
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 },
+          ],
+        } satisfies ServerProviderUsageLimits;
+        const harness = yield* makeHarness({
+          probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.as(limits)),
+        });
+        yield* harness.initialize;
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+        if (harness.provider.snapshot.refreshUsage) {
+          yield* harness.provider.snapshot.refreshUsage;
+        }
+        expect(yield* Ref.get(reads)).toBe(0);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+
+        const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.provider.snapshot.refresh;
+        expect((yield* published)?.usageLimits).toEqual(limits);
+        expect(yield* Ref.get(reads)).toBe(1);
+      }),
+  );
+
   it.effect("a quota read finishing after sign-out cannot restore account limits", () =>
     Effect.gen(function* () {
       const readStarted = yield* Deferred.make<void>();
@@ -823,7 +854,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
-  it.effect("reports ready and starts sessions while one shared quota read is pending", () =>
+  it.effect("reports ready and starts sessions while one shared manual quota read is pending", () =>
     Effect.gen(function* () {
       const reads = yield* Ref.make(0);
       const readStarted = yield* Deferred.make<void>();
@@ -836,6 +867,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       });
       const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
       yield* harness.initialize;
+      yield* harness.provider.snapshot.refresh;
       yield* Deferred.await(readStarted);
       yield* harness.provider.onSessionStarted(started, "/workspace");
       yield* harness.provider.onSessionStarted(started, "/other");
@@ -865,10 +897,11 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
       const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
       yield* harness.initialize;
+      yield* harness.provider.snapshot.refresh;
       yield* Deferred.await(oldReadStarted);
       yield* Ref.set(usage, Effect.succeed(newLimits));
       yield* harness.provider.onSignedIn;
-      yield* harness.provider.onSessionStarted(started);
+      yield* harness.provider.snapshot.refresh;
       expect((yield* published)?.usageLimits).toEqual(newLimits);
       // Switching again must not republish the previous account's limits, even if the read fails.
       const failed = {
@@ -882,7 +915,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       );
       yield* harness.provider.onSignedIn;
       expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
-      yield* harness.provider.onSessionStarted(started);
+      yield* harness.provider.snapshot.refresh;
       expect((yield* republished)?.usageLimits).toEqual(failed);
     }),
   );

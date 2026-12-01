@@ -54,6 +54,12 @@ const AUTH_UNCHECKED_MESSAGE =
 const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPublishingUsage", {
   defaultValue: () => false,
 });
+// Only explicit manual refreshes (e.g. Limits page / provider status refresh) probe Antigravity
+// usage; startup, periodic checks, session starts, and post-turn limit failures never probe.
+const ProbingUsageOnManualRefresh = Context.Reference<boolean>(
+  "t3/provider/AntigravityProbingUsageOnManualRefresh",
+  { defaultValue: () => false },
+);
 
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
@@ -376,7 +382,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
-    if (initialized !== undefined) yield* refreshUsage();
+    if (initialized !== undefined && (yield* ProbingUsageOnManualRefresh)) yield* refreshUsage();
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -457,7 +463,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return [draft.supportedRuntimeModes, next] as const;
     });
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
-    if (!before.draft.usageLimits || before.draft.usageLimits.unavailable) yield* refreshUsage();
   });
 
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (
@@ -566,13 +571,23 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       : { ...snapshot, skills: resolvedSkills };
   });
 
+  const manualRefresh = managed.refresh.pipe(
+    Effect.provideService(ProbingUsageOnManualRefresh, true),
+  );
+
   return {
-    snapshot: { ...managed, getSnapshot },
+    snapshot: {
+      ...managed,
+      getSnapshot,
+      refresh: manualRefresh,
+      // Keep Antigravity quota probing strictly manual; do not auto-probe after turn failures.
+      refreshUsage: Effect.void,
+    },
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,
     // The new sign-in may be another account. Clear and republish its limits so a failed read
-    // cannot fall back to them; the session start then reads the new account's limits.
+    // cannot fall back to them; manual refresh then reads the new account's limits on demand.
     onSignedIn: resetUsage.pipe(
       Effect.andThen(
         SubscriptionRef.update(metadata, (state) => {
