@@ -2,10 +2,16 @@ import * as Schema from "effect/Schema";
 import { IsoDateTime, ProjectId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
-export const TeamCommanderMode = Schema.Literals(["grill", "autonomous"]);
+export const TeamCommanderMode = Schema.Literals(["interview", "grill", "autonomous"]);
 export type TeamCommanderMode = typeof TeamCommanderMode.Type;
 
-export const TeamPlannerMode = Schema.Literals(["auto", "commander", "single", "panel"]);
+export const TeamPlannerMode = Schema.Literals([
+  "auto",
+  "commander",
+  "single",
+  "panel",
+  "prototype",
+]);
 export type TeamPlannerMode = typeof TeamPlannerMode.Type;
 
 export const TeamImplementerMode = Schema.Literals(["auto", "direct", "subagent"]);
@@ -14,7 +20,7 @@ export type TeamImplementerMode = typeof TeamImplementerMode.Type;
 export const TeamIsolationMode = Schema.Literals(["auto", "shared", "worktree"]);
 export type TeamIsolationMode = typeof TeamIsolationMode.Type;
 
-export const TeamReviewerMode = Schema.Literals(["auto", "commander", "multi"]);
+export const TeamReviewerMode = Schema.Literals(["auto", "commander", "multi", "interrogate"]);
 export type TeamReviewerMode = typeof TeamReviewerMode.Type;
 
 export const TEAM_REVIEW_ANGLE_IDS = [
@@ -91,15 +97,18 @@ export const TeamOrchestrationPreset = Schema.Struct({
 export type TeamOrchestrationPreset = typeof TeamOrchestrationPreset.Type;
 
 const TEAM_NORM_CARD_IDS = [
+  "commander.interview",
   "commander.grill",
   "commander.autonomous",
   "planner.commander",
   "planner.single",
   "planner.panel",
+  "planner.prototype",
   "implementer.direct",
   "implementer.subagent",
   "reviewer.commander",
   "reviewer.multi",
+  "reviewer.interrogate",
   "review.correctness",
   "review.blast-radius",
   "review.spec-alignment",

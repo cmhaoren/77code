@@ -151,9 +151,18 @@ describe("teamOrchestration", () => {
     expect(implPrefix).toContain("白名单");
 
     const defaultCards = createDefaultTeamNormCards();
+    const interviewCard = defaultCards.find((card) => card.id === "commander.interview");
+    expect(interviewCard?.content).toContain("大白话复述");
+    expect(interviewCard?.content).toContain("每次只问");
+    expect(interviewCard?.content).toContain("主动破词穷");
+    expect(interviewCard?.content).toContain("类比在哪会失效");
+    expect(interviewCard?.content).toContain("需求与验收确认单");
+
     const grillCard = defaultCards.find((card) => card.id === "commander.grill");
+    expect(grillCard?.content).toContain("大白话复述");
     expect(grillCard?.content).toContain("设计树前沿");
     expect(grillCard?.content).toContain("明确推荐答案与理由");
+    expect(grillCard?.content).toContain("需求与验收确认单");
 
     const reviewPrefix = compileSubagentNormCardPrefix({
       stage: "review",
@@ -161,7 +170,9 @@ describe("teamOrchestration", () => {
       config,
     });
     expect(reviewPrefix).toContain("影响范围与回归风险");
+    expect(reviewPrefix).toContain("唯一核心前提");
     expect(reviewPrefix).toContain("只读审查");
+    expect(reviewPrefix).toContain("Dropped / 待确认");
     expect(reviewPrefix).toContain("P0");
   });
 
@@ -177,6 +188,7 @@ describe("teamOrchestration", () => {
     });
     expect(retro).toContain("review.blast-radius");
     expect(retro).toContain("C:/Users/demo/.t3/userdata/orchestration/cards");
+    expect(retro).toContain("防错优先级阶梯");
     expect(retro).toContain("<active_norm_cards>");
     expect(retro).toContain("### `implementer.subagent`");
     expect(retro).toContain("逐项判据");
@@ -223,5 +235,96 @@ describe("teamOrchestration", () => {
       "antigravity:gemini-4-neon",
     ]);
     expect(collectTeamOrchestrationModelSelections({ ...config, enabled: false })).toEqual([]);
+  });
+
+  it("supports interview commander mode, discovery preset, badge summary, and retro card snapshot", () => {
+    const discoveryPreset = getBuiltInTeamOrchestrationPresets().find(
+      (preset) => preset.id === "builtin-discovery-interview",
+    );
+    expect(discoveryPreset?.name).toBe("需求共创");
+    expect(discoveryPreset?.config.commanderMode).toBe("interview");
+    expect(summarizeTeamOrchestrationBadge(discoveryPreset?.config)).toBe("引导访谈");
+
+    const switchedFromGrill = applyCommanderModeDefaults(
+      { ...createDefaultTeamOrchestrationConfig(), enabled: true },
+      "interview",
+    );
+    expect(switchedFromGrill.commanderMode).toBe("interview");
+    expect(switchedFromGrill.implementer.mode).toBe("subagent");
+    expect(summarizeTeamOrchestrationBadge(switchedFromGrill)).toBe(
+      "引导访谈 · 子代理 · 多维审(4)",
+    );
+
+    const compiled = compileTeamOrchestrationInstructions({ config: discoveryPreset!.config });
+    expect(compiled).toContain("## 1. 指挥官模式：引导访谈模式");
+    expect(compiled).toContain("大白话复述");
+    expect(compiled).toContain("主动破词穷");
+    expect(compiled).toContain("需求与验收确认单");
+    expect(compiled).not.toContain("设计树前沿");
+
+    const retro = buildTeamOrchestrationRetroPrompt({
+      config: discoveryPreset!.config,
+      cards: createDefaultTeamNormCards(),
+    });
+    expect(retro).toContain("### `commander.interview`");
+    expect(retro).not.toContain("### `commander.grill`");
+  });
+
+  it("supports prototype planner and interrogate reviewer modes across instructions, subagent prefixes, badges, and retro", () => {
+    const dsh = ProviderInstanceId.make("dsh");
+    const config: TeamOrchestrationConfig = {
+      ...createDefaultTeamOrchestrationConfig(),
+      enabled: true,
+      commanderMode: "interview",
+      planner: {
+        mode: "prototype",
+        modelSelection: { instanceId: dsh, model: "DeepSeek-V4.1", options: [] },
+        panelModels: [],
+      },
+      reviewer: {
+        mode: "interrogate",
+        defaultModel: null,
+        angles: ["correctness", "blast-radius"],
+        angleModelOverrides: {},
+      },
+    };
+
+    expect(summarizeTeamOrchestrationBadge(config)).toBe("引导访谈 · 原型 · 子代理 · 对抗实证(2)");
+    expect(
+      summarizeTeamOrchestrationBadge({
+        ...config,
+        commanderMode: "autonomous",
+        implementer: { ...config.implementer, mode: "auto" },
+      }),
+    ).toBe("高自主 · 原型·对抗实证");
+
+    const compiled = compileTeamOrchestrationInstructions({ config });
+    expect(compiled).toContain("## 2. 方案官模式：原型验证（先跑最小原型再定稿）");
+    expect(compiled).toContain("绑定原型/规划模型");
+    expect(compiled).toContain("最小可运行原型");
+    expect(compiled).toContain("## 4. 审核官模式：对抗实证审核（须跑出证据，未证实归 Dropped）");
+    expect(compiled).toContain("实证门禁");
+    expect(compiled).toContain("Dropped / 未证实");
+
+    const protoPlanPrefix = compileSubagentNormCardPrefix({ stage: "plan", config });
+    expect(protoPlanPrefix).toContain("原型验证与方案规划子代理");
+    expect(protoPlanPrefix).toContain("禁止污染正式业务源码");
+
+    const interrogateReviewPrefix = compileSubagentNormCardPrefix({
+      stage: "review",
+      reviewAngle: "correctness",
+      config,
+    });
+    expect(interrogateReviewPrefix).toContain("对抗实证审核子代理");
+    expect(interrogateReviewPrefix).toContain("[实跑复现]");
+    expect(interrogateReviewPrefix).toContain("Dropped / 未证实");
+
+    const retro = buildTeamOrchestrationRetroPrompt({
+      config,
+      cards: createDefaultTeamNormCards(),
+    });
+    expect(retro).toContain("### `planner.prototype`");
+    expect(retro).toContain("### `reviewer.interrogate`");
+    expect(retro).not.toContain("### `reviewer.multi`");
   });
 });

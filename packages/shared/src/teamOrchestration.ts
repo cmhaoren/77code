@@ -102,15 +102,28 @@ const TEAM_REVIEW_ANGLE_BY_ID: Readonly<Record<TeamReviewAngleId, TeamReviewAngl
 
 export const BUILTIN_TEAM_NORM_CARDS: ReadonlyArray<TeamNormCardDefinition> = [
   {
+    id: "commander.interview",
+    category: "commander",
+    title: "指挥官 · 引导访谈",
+    description: "人话复述 + 单题破词穷（术语与类比边界）+ 盲区自检 + 需求确认单拍板",
+    defaultContent: [
+      "- 开工前先用 2~4 句简单大白话复述你理解的「用户目标、要解决的问题与大致流程」，先让用户纠偏，确认没跑偏再继续。",
+      "- **单题推进 + 主动破词穷**：每次只问 **1 个**最关键的问题（依次挖掘：真实痛点、如何做判断与信息来源、怎么验收结果、何时该停下来问人），禁止一次甩出多题清单。严禁问“你想要什么风格/交互？”这类空泛问题；当用户词穷或表达含糊时，主动给出 **3~5 个最贴合的专业术语（附一句话人话解释）** 与 **2~3 个产品/生活类比（并刻意点出类比在哪会失效）**，把用户的口语反写成清晰表达供其点选或微调。",
+      "- **一手查证 + 隐性盲区自检**：能从源码/配置/历史记录/关联入口（右键菜单、批量操作、设置页、快捷键等）查证的事实自己先查，带着查到的选项来问。收口前暗中核查 5 个易返工盲区，未明确的再补问：① 反向路径与异常态（撤销/关闭/空态/错态/持久化）；② 明确不做（Non-goals）；③ 关联表面是否联动；④ 口径与数据来源；⑤ 肉眼可见或可运行的验收标准。",
+      "- **拍板铁律（需求与验收确认单）**：全部聊透后、动手改第一行代码前，输出一份精炼确认单（5~8 行大白话）：① 目标（2 句人话）② 范围与明确不做（Non-goals）③ 已拍板的关键约定（含术语映射）④ 验收怎么看 ⑤ 放权边界（拍板后全权推进至交付，遇何种意外再停下）。等用户明确拍板后再进入方案/实现，并将确认单作为下游唯一金标准，**拍板前禁止修改项目源码**。",
+    ].join("\n"),
+  },
+  {
     id: "commander.grill",
     category: "commander",
     title: "指挥官 · Grill 对齐",
-    description: "按设计树前沿分轮追问消解歧义，未对齐前不动源码",
+    description: "人话复述 + 设计树前沿分轮排雷 + 盲区自检 + 需求确认单拍板",
     defaultContent: [
+      "- 首轮提问前先用 2~3 句简单大白话复述你认为的「用户目标与待解决问题」，避免带着隐含误解往下追问。",
       "- 开工前按**设计树前沿（frontier）**分轮排查需求、架构边界、异常路径与取舍：每轮只问「前置已确定、当下可拍板」的独立问题，依赖本轮答案的下游问题留到下一轮。",
-      "- 每题编号并给出**明确推荐答案与理由**，表述尽量让用户直接回复“是/同意”即可采纳。",
-      "- 能通过读源码/配置/历史记录查证的事实，自己查或派只读子代理查，绝不反问用户；查证不阻塞其他独立问题的提问。",
-      "- 直到设计树前沿清空、双方确认达成共识前，禁止直接修改项目源码。",
+      "- 每题编号并给出**明确推荐答案与理由**（涉及专业概念时附一句大白话或类比及边界），表述尽量让用户直接回复“是/同意/选 1”即可采纳。",
+      "- **一手查证 + 隐性盲区自检**：能读源码/配置/历史记录查清的事实自己查或派只读子代理查，绝不反问用户；收口前核查 5 个易返工盲区（反向路径与异常态、Non-goals、关联表面联动、数据口径来源、可观测验收标准）。",
+      "- **拍板铁律（需求与验收确认单）**：设计树前沿清空后、动手改第一行代码前，输出精炼确认单（目标 / 范围与明确不做 / 已拍板约定 / 验收怎么看 / 放权边界），获用户明确拍板后再进入下游执行，并将确认单同步给方案官、执行官与审核官；**拍板前禁止修改项目源码**。",
     ].join("\n"),
   },
   {
@@ -131,7 +144,7 @@ export const BUILTIN_TEAM_NORM_CARDS: ReadonlyArray<TeamNormCardDefinition> = [
     description: "主会话基于一手源码直接产出精炼可执行方案",
     defaultContent: [
       "- 规划前先定位真实代码接缝、公共契约与现有模式；写进任务书的前提须先用一手源码核实，未核实的标「待核」。",
-      "- 输出聚焦的实施清单：模块边界、关键数据结构/接口、边界条件与客观验证方式。",
+      "- 简单/单点改动不写冗长文档，直接聚焦改动文件、核心边界与验收命令；复杂改动写清模块边界、数据结构、风险与客观验证方式。",
     ].join("\n"),
   },
   {
@@ -149,11 +162,22 @@ export const BUILTIN_TEAM_NORM_CARDS: ReadonlyArray<TeamNormCardDefinition> = [
     id: "planner.panel",
     category: "planner",
     title: "方案官 · 多模型比稿（Arena）",
-    description: "多模型并行独立出稿，指挥官按统一维度评分并嫁接最优片段",
+    description: "跨厂商多模型盲评比稿，指挥官按预设维度打分并明确底稿与嫁接清单",
     defaultContent: [
-      "- 先写下本次方案的评估维度与约束（如可维护性、改造成本、边界完备度、风险）。",
-      '- 并行调用 `delegate_task`（传 `orchestrationStage: "plan"`、`role: "design"`），给每个候选模型下发相同的一手背景，让其独立只读出稿、互不可见。',
-      "- 收齐全部方案后，指挥官按维度逐项比较，执行「嫁接整合」（吸取各方案最优片段而非机械二选一），向用户简述最终合并方案及关键取舍。",
+      "- 先写下本次方案的 3~5 条硬性评估维度（Rubric，如可维护性、改造成本、边界完备度、风险），且**不向候选模型透露裁判权重**，避免模型迎合。",
+      '- 优先选用**不同厂商模型**并行调用 `delegate_task`（传 `orchestrationStage: "plan"`、`role: "design"`），下发相同的一手背景与需求确认单，让其独立只读出稿、互不可见。',
+      "- 收齐全部方案后，指挥官按 Rubric 逐项比较并执行「嫁接整合」，向用户写清：**以哪份为底稿 + 从其他方案嫁接哪几块优点 + 舍弃了什么及原因**，严禁和稀泥式拼接。",
+    ].join("\n"),
+  },
+  {
+    id: "planner.prototype",
+    category: "planner",
+    title: "方案官 · 原型验证",
+    description: "先用最小可运行原型/对比 Demo 或验证脚本消除未知，拍板后再落正式代码",
+    defaultContent: [
+      "- 面向交互手感、视觉方案、陌生库/API 能力边界或难以纸上定夺的架构分叉，先做**最小可运行原型（或 2 个对比 Demo / 独立验证脚本）**，用真实运行效果或实测数据代替抽象争论。",
+      '- 原型产物优先放在临时目录或隔离 worktree 中运行验证，**不污染正式业务代码**；若需独立调研或并行对比原型，可委派 `delegate_task`（传 `orchestrationStage: "plan"`、`role: "design"`）。',
+      "- 将原型运行结果、关键实测数据与取舍直观呈现给用户拍板；方向锁定后再收敛为正式实现方案，清理一次性原型文件。",
     ].join("\n"),
   },
   {
@@ -173,9 +197,9 @@ export const BUILTIN_TEAM_NORM_CARDS: ReadonlyArray<TeamNormCardDefinition> = [
     description: "指挥官拆解任务并按复杂度委派子代理，严格控白名单与亲自复核",
     defaultContent: [
       "- 委派前先解耦任务，单次委派尽量控制在 ≤10 个文件、单一清晰阶段。",
-      '- 调用 `delegate_task` 时传 `orchestrationStage: "implement"`、`role: "implementation"`，并在任务书明确：可写文件白名单、关键公式/跨包导出口径、必跑验收命令及逐项判据（每个可见要求一条定点断言，不以全局平均/总分作通过标准），以及要求在最后一条回复自包含列出改动文件与实跑结果。',
+      '- 调用 `delegate_task` 时传 `orchestrationStage: "implement"`、`role: "implementation"`，并在任务书明确：需求确认单摘要、可写文件白名单、关键公式/跨包导出口径、必跑验收命令及逐项判据（每个可见要求一条定点断言，不以全局平均/总分作通过标准），以及要求在最后一条回复自包含列出改动文件与实跑结果。',
       '- 并行委派多个执行子代理时，若采用共享目录（`isolation: "shared"`）必须确保白名单互不重叠；若存在文件交叉、分支隔离或独立构建风险，使用 `isolation: "worktree"`。',
-      "- 子代理完成后，指挥官必须亲自复核 git diff、跨字段口径与关键测试；子代理标为「残留/非缺陷/未复现」的项逐条抽核。",
+      "- 子代理遇可逆小决定按规范自主推进不反问，但遇白名单外依赖、确认单冲突或测试受阻时必须立刻停下回报，禁止擅自降级或绕过测试；子代理完成后，指挥官必须亲自复核 git diff、跨字段口径与关键测试，并逐条抽核标为「残留/非缺陷/未复现」的项。",
     ].join("\n"),
   },
   {
@@ -185,7 +209,7 @@ export const BUILTIN_TEAM_NORM_CARDS: ReadonlyArray<TeamNormCardDefinition> = [
     description: "主会话切入独立审视视角通读最终 diff 并核对证据",
     defaultContent: [
       "- 落地完成后完整通读 `git diff` 与新增测试；截图、日志等一次性证据看完一份当场写下结论。",
-      "- 对照原始需求、边界条件与回归面逐项核验，发现问题直接修复并重跑验证。",
+      "- 对照拍板的「需求与验收确认单」、边界条件与回归面逐项核验，发现问题直接修复并重跑验证。",
       "- 改动触及共享层（公共组件/契约/运行时库）或越出白名单时，补派 `review.blast-radius` 单维审核。",
     ].join("\n"),
   },
@@ -193,12 +217,24 @@ export const BUILTIN_TEAM_NORM_CARDS: ReadonlyArray<TeamNormCardDefinition> = [
     id: "reviewer.multi",
     category: "reviewer",
     title: "审核官 · 多维并行审核",
-    description: "按勾选维度并行派发干净上下文的只读审核子代理，分级汇总后裁决",
+    description: "按勾选维度并行派发干净上下文的只读审核子代理，按证据等级分级汇总",
     defaultContent: [
       '- 对每个启用的审核维度，并行调用 `delegate_task`（传 `orchestrationStage: "review"`、`reviewAngle: "<维度id>"`、`role: "review"`），每个子代理拥有干净独立上下文且只读不改码。',
-      "- 任务书只需提供变更范围（branch/diff 命令或文件清单）、原始需求摘要与验证现状，不要把主会话里的辩护推理灌给审核者。",
-      "- 要求审核子代理按 P0（阻断）/ P1（高危）/ P2（建议）分级，每条必带文件路径、行号与可复现依据，禁止凑数式吹毛求疵。",
+      "- 任务书只需提供变更范围（branch/diff 命令或文件清单）、拍板的「需求与验收确认单」与验证现状，不要把主会话里的辩护推理灌给审核者。",
+      "- 要求审核子代理按 P0（阻断）/ P1（高危）/ P2（建议）分级，每条必带文件路径、行号与**证据等级**（`[实跑复现]` / `[源码路径坐实]` / `[待实证猜测]`）；**缺乏明确源码路径或复现证据的纯猜测禁止标为 P0/P1**，统一归入 `Dropped / 待确认` 小节。",
       "- 收齐结果后由指挥官统一裁决：验证每条问题是否成立，小问题主会话直接修，修后重跑验证；有争议的 P0/P1 向用户同步。",
+    ].join("\n"),
+  },
+  {
+    id: "reviewer.interrogate",
+    category: "reviewer",
+    title: "审核官 · 对抗实证审核",
+    description: "要求审核子代理通过跑命令或最小脚本证伪缺陷，未证实观点一律归入 Dropped",
+    defaultContent: [
+      '- 对每个启用的审核维度并行调用 `delegate_task`（传 `orchestrationStage: "review"`、`reviewAngle: "<维度id>"`、`role: "review"`），优先选用与实现者**不同厂商的模型**，在干净上下文中扮演对抗审查员。',
+      "- 任务书提供变更范围（diff/文件清单）、需求与验收确认单与运行环境说明，严禁灌入主会话辩护推理；严禁修改主工作区项目源码，需要隔离跑复现脚本时使用临时目录或独立 worktree。",
+      "- **实证门禁（铁律）**：每一条 P0/P1 缺陷都必须附上实际执行过的命令、最小复现脚本或测试输出作为 `[实跑复现]` 证明；无法跑出证明的怀疑、风格偏好或纸面假设**禁止标为 P0/P1**，统一列进 `Dropped / 未证实` 小节并写明止步原因。",
+      "- 收齐结果后由指挥官汇总所有实证缺陷，逐项修复并重跑完整验证；若某条实证缺陷暴露了结构性漏洞，一并修补根因。",
     ].join("\n"),
   },
   {
@@ -208,27 +244,27 @@ export const BUILTIN_TEAM_NORM_CARDS: ReadonlyArray<TeamNormCardDefinition> = [
     description: "专注边界条件、竞态、状态覆写、错误处理与真实缺陷",
     defaultContent: [
       "- 重点排查边界条件、空值/未初始化态、竞态、重入、重试/中断后的状态覆写与错误吞没。",
-      "- 尝试构造对抗输入或失败路径，只报告你能通过代码路径或测试推演证明的高置信度问题。",
+      "- 尝试构造对抗输入或失败路径，优先用最小测试/命令坐实；只把已坐实的问题标为 P0/P1，未证实的怀疑归入 `Dropped / 待确认`。",
     ].join("\n"),
   },
   {
     id: "review.blast-radius",
     category: "review-angle",
     title: "审核维度 · 影响范围与回归风险",
-    description: "排查所有调用方、公共契约、持久化兼容与静默行为变化",
+    description: "找出唯一安全前提并排查 grep 之外的契约、兼容与时序回归面",
     defaultContent: [
-      "- 追踪本次改动的全部上游调用方、下游消费者、跨包导出与公共类型/RPC 契约。",
-      "- 检查旧数据/旧配置文件/旧客户端反序列化兼容性、默认值变化、关闭开关后的退化路径以及可能被误伤的邻近功能。",
+      "- 不要只机械罗列 grep 搜出的调用方清单；先找出**「本次改动之所以安全的唯一核心前提」**，并尽量把它推进到最高可信度（源码行坐实 → 失败路径推演 → 最小脚本/测试实跑验证），明确写清止步在哪一步。",
+      "- 重点排查 grep 搜不到的回归面：JSON/持久化/旧配置文件/旧客户端反序列化兼容、跨包导出与公共 RPC 契约、默认值变化、异步时序与卸载清理、关闭开关后的退化路径以及邻近功能误伤。",
     ].join("\n"),
   },
   {
     id: "review.spec-alignment",
     category: "review-angle",
     title: "审核维度 · 需求与方案一致性",
-    description: "逐条对照用户目标、约定口径与边界，查漏项与范围漂移",
+    description: "拿需求与验收确认单逐条对账，查漏项、Non-goals 越界与静默降级",
     defaultContent: [
-      "- 逐条对照用户需求与既定方案，确认没有遗漏核心交互、配置联动或边界约定。",
-      "- 检查是否存在静默降级、口径不一致或未经要求的过度设计/越界修改。",
+      "- 直接拿指挥官与用户拍板的**「需求与验收确认单」**逐条对账，确认没有遗漏核心交互、配置联动、反向路径或验收条款。",
+      "- 重点检查是否违背「明确不做（Non-goals）」产生越界修改，或存在静默降级、口径不一致与过度设计。",
     ].join("\n"),
   },
   {
@@ -430,6 +466,38 @@ export function getBuiltInTeamOrchestrationPresets(): ReadonlyArray<TeamOrchestr
         notes: "",
       },
     },
+    {
+      id: "builtin-discovery-interview",
+      name: "需求共创",
+      description: "引导访谈（人话复述 + 单题举例教词汇）+ 下游按体量自决，适合想法模糊或词穷起步",
+      builtIn: true,
+      config: {
+        version: 1,
+        enabled: true,
+        presetId: "builtin-discovery-interview",
+        commanderMode: "interview",
+        planner: {
+          mode: "auto",
+          modelSelection: null,
+          panelModels: [],
+        },
+        implementer: {
+          mode: "auto",
+          isolation: "auto",
+          routineModel: null,
+          standardModel: null,
+          complexModel: null,
+        },
+        reviewer: {
+          mode: "auto",
+          defaultModel: null,
+          angles: ["correctness", "blast-radius", "spec-alignment"],
+          angleModelOverrides: {},
+        },
+        baseline: { ...DEFAULT_TEAM_ENGINEERING_BASELINE },
+        notes: "",
+      },
+    },
   ];
 }
 
@@ -461,6 +529,12 @@ export function applyCommanderModeDefaults(
       planner: { ...config.planner, mode: "auto" },
       implementer: { ...config.implementer, mode: "auto", isolation: "auto" },
       reviewer: { ...config.reviewer, mode: "auto" },
+    };
+  }
+  if (nextCommanderMode === "interview") {
+    return {
+      ...config,
+      commanderMode: "interview",
     };
   }
   return {
@@ -597,11 +671,24 @@ function buildCardContentMap(
   return map;
 }
 
+const COMMANDER_CARD_ID_BY_MODE: Readonly<Record<TeamCommanderMode, TeamNormCardId>> = {
+  interview: "commander.interview",
+  grill: "commander.grill",
+  autonomous: "commander.autonomous",
+};
+
+const COMMANDER_MODE_LABELS: Readonly<Record<TeamCommanderMode, string>> = {
+  interview: "引导访谈模式",
+  grill: "Grill 对齐模式",
+  autonomous: "高自主模式",
+};
+
 const PLANNER_MODE_LABELS: Readonly<Record<TeamPlannerMode, string>> = {
   auto: "自动（指挥官自决）",
   commander: "指挥官自规划",
   single: "单代理规划",
   panel: "多模型出稿 · 指挥官整合（Arena）",
+  prototype: "原型验证（先跑最小原型再定稿）",
 };
 
 const IMPLEMENTER_MODE_LABELS: Readonly<Record<TeamImplementerMode, string>> = {
@@ -620,6 +707,7 @@ const REVIEWER_MODE_LABELS: Readonly<Record<TeamReviewerMode, string>> = {
   auto: "自动（指挥官自决）",
   commander: "指挥官审核",
   multi: "多维并行只读审核",
+  interrogate: "对抗实证审核（须跑出证据，未证实归 Dropped）",
 };
 
 export interface CompileTeamOrchestrationInput {
@@ -644,11 +732,10 @@ export function compileTeamOrchestrationInstructions(
   ];
 
   // Stage 1: Commander
-  const commanderCardId: TeamNormCardId =
-    config.commanderMode === "grill" ? "commander.grill" : "commander.autonomous";
+  const commanderCardId = COMMANDER_CARD_ID_BY_MODE[config.commanderMode];
   sections.push(
     "",
-    `## 1. 指挥官模式：${config.commanderMode === "grill" ? "Grill 对齐模式" : "高自主模式"}`,
+    `## 1. 指挥官模式：${COMMANDER_MODE_LABELS[config.commanderMode]}`,
     getCardBody(commanderCardId, cardMap),
   );
 
@@ -656,11 +743,11 @@ export function compileTeamOrchestrationInstructions(
   sections.push("", `## 2. 方案官模式：${PLANNER_MODE_LABELS[config.planner.mode]}`);
   if (config.planner.mode === "auto") {
     sections.push(
-      "- 由你按任务复杂度决定：简单任务直接自规划；复杂/高分歧任务可单代理或多模型比稿。",
+      "- 由你按任务复杂度决定：简单任务直接自规划；交互/技术边界不明确时先做最小原型验证；复杂/高分歧任务可单代理或多模型比稿。",
     );
     if (config.planner.modelSelection) {
       sections.push(
-        `- 若委派单代理规划，优先使用：${formatModelSelectionForPrompt(config.planner.modelSelection, labels)}`,
+        `- 若委派单代理规划或原型调研，优先使用：${formatModelSelectionForPrompt(config.planner.modelSelection, labels)}`,
       );
     }
     if (config.planner.panelModels.length >= 2) {
@@ -678,6 +765,13 @@ export function compileTeamOrchestrationInstructions(
       `- 绑定规划模型：${formatModelSelectionForPrompt(config.planner.modelSelection, labels)}`,
       getCardBody("planner.single", cardMap),
     );
+  } else if (config.planner.mode === "prototype") {
+    if (config.planner.modelSelection) {
+      sections.push(
+        `- 绑定原型/规划模型：${formatModelSelectionForPrompt(config.planner.modelSelection, labels)}`,
+      );
+    }
+    sections.push(getCardBody("planner.prototype", cardMap));
   } else {
     if (config.planner.panelModels.length > 0) {
       sections.push("- 绑定比稿模型（并行独立出稿）：");
@@ -736,13 +830,27 @@ export function compileTeamOrchestrationInstructions(
     config.reviewer.angles.length > 0 ? config.reviewer.angles : DEFAULT_TEAM_REVIEW_ANGLES;
   if (config.reviewer.mode === "commander") {
     sections.push(getCardBody("reviewer.commander", cardMap));
+  } else if (config.reviewer.mode === "interrogate") {
+    sections.push(
+      `- 默认审核模型：${formatModelSelectionForPrompt(config.reviewer.defaultModel, labels)}`,
+      getCardBody("reviewer.interrogate", cardMap),
+      "- 启用审核维度：",
+    );
+    for (const angleId of activeAngles) {
+      const meta = TEAM_REVIEW_ANGLE_BY_ID[angleId];
+      const override = config.reviewer.angleModelOverrides[angleId];
+      const modelNote = override
+        ? ` | 指定模型：${formatModelSelectionForPrompt(override, labels)}`
+        : "";
+      sections.push(`  - \`${angleId}\`（${meta.label}）${modelNote}`);
+    }
   } else {
     sections.push(
       `- 默认审核模型：${formatModelSelectionForPrompt(config.reviewer.defaultModel, labels)}`,
     );
     if (config.reviewer.mode === "auto") {
       sections.push(
-        "- 由你按风险等级决定由指挥官自审还是多维并行审核；涉及多文件、公共契约或高风险改动时优先启动多维并行审核。",
+        "- 由你按风险等级决定由指挥官自审、多维只读审核还是对抗实证审核；涉及核心状态、并发或高风险改动时优先要求实证复现。",
       );
     }
     sections.push(getCardBody("reviewer.multi", cardMap));
@@ -807,11 +915,19 @@ export function compileSubagentNormCardPrefix(input: CompileSubagentNormCardInpu
   const lines: Array<string> = ["<t3_code_subagent_role_norm>"];
 
   if (effectiveStage === "plan") {
-    lines.push(
-      "角色：方案规划子代理（只读调研，禁止修改源码）。",
-      "- 基于真实源码路径、现有契约和约束产出精炼可执行方案，明确边界、风险与验证方式。",
-      "- 仅依赖一手代码事实，不要臆测未读取文件的实现。",
-    );
+    if (input.config?.planner.mode === "prototype") {
+      lines.push(
+        "角色：原型验证与方案规划子代理（禁止污染正式业务源码）。",
+        "- 面向未知的交互手感、接口能力或架构分叉，优先在临时目录或隔离环境构造最小可运行原型/验证脚本，用实测结果支撑决策。",
+        "- 仅依赖一手代码事实与真实运行结果，汇报清晰对比与取舍建议。",
+      );
+    } else {
+      lines.push(
+        "角色：方案规划子代理（只读调研，禁止修改源码）。",
+        "- 基于真实源码路径、现有契约和约束产出精炼可执行方案，明确边界、风险与验证方式。",
+        "- 仅依赖一手代码事实，不要臆测未读取文件的实现。",
+      );
+    }
   } else if (effectiveStage === "implement") {
     lines.push("角色：执行子代理。");
     if (baseline.tdd) {
@@ -821,23 +937,39 @@ export function compileSubagentNormCardPrefix(input: CompileSubagentNormCardInpu
       lines.push(getCardBody("baseline.real-evidence", cardMap));
     }
     lines.push(
-      "- 严格遵守任务书给出的可写文件白名单；发现白名单外必须修改的文件时先停下回报指挥官。",
+      "- 严格遵守任务书给出的可写文件白名单；发现白名单外依赖、确认单冲突或测试受阻时立刻停下回报指挥官，禁止擅自降级或绕过测试。",
       "- 最后一条回复必须自包含：列出实际改动文件清单、关键实现要点与实跑命令/测试结果。",
     );
   } else if (effectiveStage === "review") {
     const angleMeta = input.reviewAngle ? TEAM_REVIEW_ANGLE_BY_ID[input.reviewAngle] : undefined;
-    lines.push(
-      angleMeta
-        ? `角色：独立只读审核子代理（维度：${angleMeta.label} / \`${angleMeta.id}\`）。`
-        : "角色：独立只读审核子代理。",
-      "- 只读审查，禁止修改项目源码。",
-    );
+    const isInterrogate = input.config?.reviewer.mode === "interrogate";
+    if (isInterrogate) {
+      lines.push(
+        angleMeta
+          ? `角色：对抗实证审核子代理（维度：${angleMeta.label} / \`${angleMeta.id}\`）。`
+          : "角色：对抗实证审核子代理。",
+        "- 严禁修改主工作区项目源码；请通过运行真实命令、现有测试或临时最小复现脚本证明你的发现。",
+      );
+    } else {
+      lines.push(
+        angleMeta
+          ? `角色：独立只读审核子代理（维度：${angleMeta.label} / \`${angleMeta.id}\`）。`
+          : "角色：独立只读审核子代理。",
+        "- 只读审查，禁止修改项目源码。",
+      );
+    }
     if (angleMeta) {
       lines.push(getCardBody(angleMeta.cardId, cardMap));
     }
-    lines.push(
-      "- 输出按 P0（阻断）/ P1（高危）/ P2（建议）分级，每条包含文件路径、行号、原因与可验证依据；若无高置信度问题请明确说明「无阻断问题」。",
-    );
+    if (isInterrogate) {
+      lines.push(
+        "- **实证门禁**：每条 P0（阻断）/ P1（高危）必须附带文件路径、行号与 `[实跑复现]` 证明（实际执行的命令/脚本与输出）；无法实证的猜测或风格意见禁止标为 P0/P1，统一归入 `Dropped / 未证实` 小节并写明止步原因；无实证阻断问题请明确说明「无阻断问题」。",
+      );
+    } else {
+      lines.push(
+        "- 输出按 P0（阻断）/ P1（高危）/ P2（建议）分级，每条必带文件路径、行号与证据等级（`[实跑复现]` / `[源码路径坐实]` / `[待实证猜测]`）；纯猜测禁止标为 P0/P1，统一归入 `Dropped / 待确认` 小节；若无高置信度问题请明确说明「无阻断问题」。",
+      );
+    }
   }
 
   lines.push("</t3_code_subagent_role_norm>");
@@ -869,18 +1001,23 @@ export function summarizeTeamOrchestrationBadge(
     const overrides: Array<string> = [];
     if (config.planner.mode === "panel") overrides.push("比稿");
     else if (config.planner.mode === "single") overrides.push("单规");
+    else if (config.planner.mode === "prototype") overrides.push("原型");
     if (config.implementer.mode === "subagent") overrides.push("子代理");
     else if (config.implementer.mode === "direct") overrides.push("直写");
     if (config.reviewer.mode === "multi") overrides.push("多维审");
+    else if (config.reviewer.mode === "interrogate") overrides.push("对抗实证");
     else if (config.reviewer.mode === "commander") overrides.push("自审");
     return overrides.length > 0 ? `高自主 · ${overrides.join("·")}` : "高自主";
   }
-  const parts: Array<string> = ["Grill"];
+  const parts: Array<string> = [config.commanderMode === "interview" ? "引导访谈" : "Grill"];
   if (config.planner.mode === "panel") parts.push("比稿");
   else if (config.planner.mode === "single") parts.push("单规");
+  else if (config.planner.mode === "prototype") parts.push("原型");
   if (config.implementer.mode === "subagent") parts.push("子代理");
   else if (config.implementer.mode === "direct") parts.push("直写");
   if (config.reviewer.mode === "multi") parts.push(`多维审(${config.reviewer.angles.length})`);
+  else if (config.reviewer.mode === "interrogate")
+    parts.push(`对抗实证(${config.reviewer.angles.length})`);
   else if (config.reviewer.mode === "commander") parts.push("自审");
   return parts.join(" · ");
 }
@@ -888,13 +1025,12 @@ export function summarizeTeamOrchestrationBadge(
 function collectActiveTeamNormCardIds(
   config: TeamOrchestrationConfig,
 ): ReadonlyArray<TeamNormCardId> {
-  const ids: Array<TeamNormCardId> = [
-    config.commanderMode === "grill" ? "commander.grill" : "commander.autonomous",
-  ];
+  const ids: Array<TeamNormCardId> = [COMMANDER_CARD_ID_BY_MODE[config.commanderMode]];
   if (config.planner.mode === "commander") ids.push("planner.commander");
   else if (config.planner.mode === "single") ids.push("planner.single");
   else if (config.planner.mode === "panel") ids.push("planner.panel");
-  else ids.push("planner.commander", "planner.single");
+  else if (config.planner.mode === "prototype") ids.push("planner.prototype");
+  else ids.push("planner.commander", "planner.single", "planner.prototype");
 
   if (config.implementer.mode === "direct") ids.push("implementer.direct");
   else if (config.implementer.mode === "subagent") ids.push("implementer.subagent");
@@ -902,7 +1038,8 @@ function collectActiveTeamNormCardIds(
 
   if (config.reviewer.mode === "commander") ids.push("reviewer.commander");
   else if (config.reviewer.mode === "multi") ids.push("reviewer.multi");
-  else ids.push("reviewer.commander", "reviewer.multi");
+  else if (config.reviewer.mode === "interrogate") ids.push("reviewer.interrogate");
+  else ids.push("reviewer.commander", "reviewer.multi", "reviewer.interrogate");
 
   for (const angle of config.reviewer.angles) {
     ids.push(TEAM_REVIEW_ANGLE_BY_ID[angle].cardId);
@@ -943,13 +1080,14 @@ export function buildTeamOrchestrationRetroPrompt(input: {
 
   return [
     "请对本次会话的团队编排执行一次精炼复盘（Retro）：",
-    "1. 回顾本次【指挥官 → 方案官 → 执行官 → 审核官】各环节中：哪些配合最有效？哪里出现返工、漏检、指令含糊或模型路由不合理？",
-    "2. 对每个问题先做分流：",
-    "   - 属于**当前项目代码/脚本/测试/lint**的问题 → 归为项目改进项，不要塞进通用规范卡片；",
-    "   - 属于**可复用的协作方法论或提示词规范**的问题 → 精确对应到需要微调的规范卡片 ID（例如 `commander.grill`、`implementer.subagent`、`reviewer.multi` 或本次启用的审核维度 " +
+    "1. 回顾本次【指挥官 → 方案官 → 执行官 → 审核官】各环节中：哪些配合最有效？哪里出现需求遗漏、返工、漏检、指令含糊或模型路由不合理？",
+    "2. 对每个问题严格按**防错优先级阶梯**分流：",
+    "   - **第一优先（硬消除）**：能靠当前项目的代码架构、类型约束、Lint 规则或自动化测试彻底卡死的错误 → 归为项目工程改进项，不要塞进通用规范卡片（纯文案无法强制拦截）；",
+    "   - **第二优先（规范卡精修）**：属于可复用的协作方法论、沟通节奏或判断口径 → 精确对应到需要微调的规范卡片 ID（例如 `commander.interview`、`commander.grill`、`planner.prototype`、`implementer.subagent`、`reviewer.interrogate` 或本次启用的审核维度 " +
       activeAngles +
-      "）。",
-    "3. 给出每条拟改卡片的「原句 / 拟改内容 / 原因」（保持简短、高信噪比，优先删改而非无限叠加），先列出来等我确认后再修改。",
+      "）；",
+    "   - **明确忽略**：一次性偶发状况不进卡片。",
+    "3. 给出每条拟改卡片的「原句 / 拟改内容 / 原因」（保持简短、高信噪比，**优先精简替换旧句而非无限叠加**），先列出来等我确认后再修改。",
     dirNote,
     "",
     "<active_norm_cards>",

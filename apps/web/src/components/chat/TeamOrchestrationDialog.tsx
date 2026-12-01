@@ -741,7 +741,12 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <SegmentedButton
+                      active={draft.commanderMode === "interview"}
+                      onClick={() => setCommanderMode("interview")}
+                      label={gt("引导访谈")}
+                    />
                     <SegmentedButton
                       active={draft.commanderMode === "grill"}
                       onClick={() => setCommanderMode("grill")}
@@ -754,7 +759,14 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                     />
                   </div>
                 </div>
-                {draft.commanderMode === "autonomous" ? (
+                {draft.commanderMode === "interview" ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    <T>
+                      引导访谈：先人话复述目标，每次 1
+                      题并用专业术语+类比边界破词穷，收口输出「需求与验收确认单」，拍板前不动源码。
+                    </T>
+                  </p>
+                ) : draft.commanderMode === "autonomous" ? (
                   <p className="mt-2 text-xs text-muted-foreground">
                     <T>
                       已切换高自主：②③④
@@ -776,7 +788,7 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                         <T>方案官</T>
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        <T>架构拆解、接口设计与方案比稿</T>
+                        <T>架构拆解、接口设计、方案比稿与原型验证</T>
                       </div>
                     </div>
                   </div>
@@ -801,8 +813,45 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                       onClick={() => setPlannerMode("panel")}
                       label={gt("多模型比稿")}
                     />
+                    <SegmentedButton
+                      active={draft.planner.mode === "prototype"}
+                      onClick={() => setPlannerMode("prototype")}
+                      label={gt("原型验证")}
+                    />
                   </div>
                 </div>
+
+                {draft.planner.mode === "prototype" ? (
+                  <div className="mt-3 space-y-2 border-t border-border/60 pt-2.5">
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        原型验证：先在临时目录或隔离 worktree 用最小可运行原型/对比 Demo
+                        消除交互或技术未知，拍板后再写正式代码。
+                      </T>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-muted-foreground">
+                        <T>原型/规划模型（可选）</T>
+                      </span>
+                      <TeamOrchestrationModelSlot
+                        environmentId={environmentId}
+                        workspaceCwd={workspaceCwd}
+                        value={draft.planner.modelSelection}
+                        fallbackSelection={fallbackSelection}
+                        instanceEntries={instanceEntries}
+                        modelOptionsByInstance={modelOptionsByInstance}
+                        {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
+                        {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                        onChange={(next) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            planner: { ...prev.planner, modelSelection: next },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                ) : null}
 
                 {draft.planner.mode === "single" ? (
                   <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
@@ -1057,7 +1106,7 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                         <T>审核官</T>
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        <T>独立只读视角验收，多维审核为每个维度派发干净上下文子代理</T>
+                        <T>独立视角验收，支持多维只读扫雷或对抗实证（须跑出证据）</T>
                       </div>
                     </div>
                   </div>
@@ -1077,8 +1126,22 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                       onClick={() => setReviewerMode("multi")}
                       label={gt("多维审核")}
                     />
+                    <SegmentedButton
+                      active={draft.reviewer.mode === "interrogate"}
+                      onClick={() => setReviewerMode("interrogate")}
+                      label={gt("对抗实证")}
+                    />
                   </div>
                 </div>
+
+                {draft.reviewer.mode === "interrogate" ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    <T>
+                      对抗实证：要求审核子代理通过跑命令或最小脚本证伪缺陷，无法实证的担忧统一归入
+                      Dropped，适合核心状态、并发与高风险改动。
+                    </T>
+                  </p>
+                ) : null}
 
                 {draft.reviewer.mode !== "commander" ? (
                   <div className="mt-3 space-y-3 border-t border-border/60 pt-2.5">
