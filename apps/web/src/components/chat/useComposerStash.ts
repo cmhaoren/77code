@@ -35,6 +35,8 @@ import { collectComposerPromptInlineTokens } from "../../composer-editor-mention
 import { compressImageForStash } from "../../lib/imageCompression";
 import { formatInlineContextReference } from "~/lib/composerContextReferences";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { isInsideRestingComposerControlScope } from "./composerEventScope";
+import { isEditableFocused } from "../../lib/editableFocus";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { countPreparingComposerImages } from "./preparingComposerImages";
 import {
@@ -775,6 +777,14 @@ export function useComposerStash(input: {
     event.preventDefault();
     event.stopPropagation();
     if (isCommandPaletteOpen() || isRevertingCheckpoint()) return;
+    if (
+      event.target instanceof Element &&
+      isEditableFocused(event.target) &&
+      event.target.closest('[data-testid="composer-editor"]') === null &&
+      !isInsideRestingComposerControlScope(event.target)
+    ) {
+      return;
+    }
     if (pendingUserInputs.length > 0) {
       setIsStashMenuOpen((open) => !open);
       return;
