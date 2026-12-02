@@ -27,7 +27,6 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
 import * as AcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -115,7 +114,6 @@ export type AntigravityDriverEnv =
   | Digest.Digest
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
-  | HttpClient.HttpClient
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | ModelCatalog.ModelCatalog
@@ -143,7 +141,6 @@ export const AntigravityDriver: ProviderDriver<
     const digest = yield* Digest.Digest;
     const random = yield* SecureRandom.SecureRandom;
     const fileSystem = yield* FileSystem.FileSystem;
-    const httpClient = yield* HttpClient.HttpClient;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const host = yield* ProviderHost.ProviderHost;
@@ -556,60 +553,6 @@ export const AntigravityDriver: ProviderDriver<
       codeLogin,
     });
 
-    // `agy` renews its saved sign-in on ACP `authenticate`, without `session/new`. A user-visible
-    // flow would ask for a browser, and its sign-in signal would clear this probe's own usage fiber;
-    // withProcess keeps renewal exclusive with those flows and lets interruption close the process.
-    const renewCliToken = Effect.fn("AntigravityDriver.renewCliToken")(
-      function* () {
-        const processScope = yield* Scope.make();
-        yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
-        yield* authFlow
-          .withProcess(
-            Scope.close(processScope, Exit.void),
-            Effect.gen(function* () {
-              const cwd = yield* fileSystem
-                .makeTempDirectoryScoped({ prefix: "t3-antigravity-renew-" })
-                .pipe(
-                  Effect.mapError(
-                    () =>
-                      new ProviderSetupError({
-                        instanceId,
-                        operation: "start",
-                        detail: "Could not create an Antigravity renewal workspace.",
-                      }),
-                  ),
-                );
-              // No `onAuthorizationUrl`: a runtime that needs a browser must fail instead.
-              const runtime = yield* makeRuntime({ cwd, mcpServers: [] });
-              yield* refuseIncompatibleRuntime(
-                runtime.executable,
-                (yield* runtime.initialize()).agentInfo?.version,
-              );
-              if (!runtime.authenticate) {
-                return yield* new ProviderSetupError({
-                  instanceId,
-                  operation: "authenticate",
-                  detail: "Antigravity runtime does not support authentication.",
-                });
-              }
-              yield* runtime.authenticate(auth.authMethod);
-            }),
-          )
-          .pipe(Effect.provideService(Scope.Scope, processScope));
-      },
-      Effect.scoped,
-      // The probe reports its fixed expired message; keep causes (agent output) out of it.
-      Effect.mapError(
-        (cause) =>
-          new ProviderSetupError({
-            instanceId,
-            operation: "authenticate",
-            detail: "Antigravity could not renew its saved sign-in.",
-            cause,
-          }),
-      ),
-    );
-
     // The probe must not spawn. The agent is a PyInstaller one-file bundle
     // that unpacks about 1 GB per launch, and the health check runs every
     // minute.
@@ -652,14 +595,12 @@ export const AntigravityDriver: ProviderDriver<
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,
       authMethod: auth.authMethod,
-      ...(auth.authMethod === "oauth-personal" || auth.authMethod === "oauth-business"
-        ? { renewCliToken: renewCliToken() }
-        : {}),
+      baseEnv: processEnvironment,
+      resolveExecutable: installation.resolve(settings.binaryPath, processEnvironment),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
-      Effect.provideService(Digest.Digest, digest),
-      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,

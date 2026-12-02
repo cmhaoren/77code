@@ -382,7 +382,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
-    if (initialized !== undefined && (yield* ProbingUsageOnManualRefresh)) yield* refreshUsage();
+    if (
+      initialized !== undefined &&
+      next.authRevision === before.authRevision &&
+      (yield* ProbingUsageOnManualRefresh)
+    ) {
+      yield* refreshUsage();
+    }
     return yield* options.stampIdentity(next.draft);
   });
 

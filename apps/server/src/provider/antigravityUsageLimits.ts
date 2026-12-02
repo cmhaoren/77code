@@ -1,11 +1,15 @@
-import * as NodeModule from "node:module";
-
 import type {
   AntigravitySettings,
-  ProviderSetupError,
+  ServerProviderUsageLimits,
   ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import {
+  makeUnavailableUsageLimits,
+  makeUsageLimits,
+} from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -13,66 +17,78 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import {
-  makeUnavailableUsageLimits,
-  makeUsageLimits,
-} from "@t3tools/provider-core/server/usageLimits";
+import type {
+  AntigravityExecutable,
+  AntigravityInstallationError,
+} from "./AntigravityInstallation.ts";
+
+// Before agy 1.1.11, `/usage` in print mode ran as a billed model turn.
+const MIN_USAGE_CLI_VERSION = "1.1.11";
+const VERSION_TIMEOUT = "5 seconds";
+const USAGE_PROBE_TIMEOUT = "30 seconds";
+const MAX_OUTPUT_BYTES = 512 * 1024;
+const CACHE_TTL_MS = 15_000;
+// Epoch-zero (`1970-01-01T00:00:00Z`) and pre-2000 values are sentinel timestamps for full pools.
+const MIN_VALID_RESET_MS = Date.UTC(2000, 0, 1);
+
+const SUMMARY_WINDOW_MINS = new Map<string, number>([
+  ["5h", 5 * 60],
+  ["weekly", 7 * 24 * 60],
+]);
+
+const INTERACTIVE_SIGN_IN_MARKER = "Authentication required. Please visit the URL";
+
+const SIGNED_OUT_PHRASES = [
+  "not logged into antigravity",
+  "not logged in",
+  "not signed in",
+  "not authenticated",
+  "not-authenticated",
+  "unauthenticated",
+  "run agy login",
+  "please sign in",
+  "please log in",
+  "sign in to antigravity",
+  "no credentials",
+  "authentication required",
+] as const;
+
+const REMOVED_ENV_KEYS = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_QUOTA_PROJECT",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "GEMINI_HOME",
+  "BROWSER",
+  "ELECTRON_RUN_AS_NODE",
+  "CHROME_CRASHPAD_PIPE_NAME",
+  "SSH_CONNECTION",
+  "SSH_CLIENT",
+  "SSH_TTY",
+  "SSH_AUTH_SOCK",
+]);
 
 export function antigravityUserAgent(platform: NodeJS.Platform, architecture: NodeJS.Architecture) {
   return `antigravity/hub/2.24.0 (aidev_client; os_type=${platform}; arch=${architecture}; cl=963137146)`;
 }
 
-const DAILY_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com";
-const PROD_ENDPOINT = "https://cloudcode-pa.googleapis.com";
-// The ACP runtime meters consumer tiers on the daily host and GCP-terms tiers on prod.
-// The sign-in method stands in for the tier.
-const ENDPOINTS = {
-  "oauth-personal": [DAILY_ENDPOINT, PROD_ENDPOINT],
-  "oauth-business": [PROD_ENDPOINT, DAILY_ENDPOINT],
-};
-const SUMMARY_WINDOW_MINS = new Map([
-  ["5h", 5 * 60],
-  ["weekly", 7 * 24 * 60],
-]);
-const MANUAL_REDIRECT: RequestInit = { redirect: "manual" };
-// The CLI refreshes its token file itself, but only during a turn; a silent `authenticate` is
-// enough, and it finishes well within this budget alongside the quota request.
-const CLI_RENEWAL_TIMEOUT = "20 seconds";
-// One failed renewal must not spawn the agent on every status refresh.
-const CLI_RENEWAL_FAILURE_COOLDOWN_MS = 5 * 60_000;
-const CLI_TOKEN_EXPIRED_MESSAGE =
-  "Antigravity's saved sign-in has expired. Start an Antigravity turn to renew it, then refresh limits.";
-const CLI_SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
-const TokenFile = Schema.Struct({
-  client_id: Schema.NonEmptyString,
-  client_secret: Schema.NonEmptyString,
-  refresh_token: Schema.NonEmptyString,
-  project_id: Schema.optional(Schema.String),
-});
-// The 1.5.x CLI never writes acp_token.json: it keeps its sign-in in the OS keyring, or in
-// antigravity-oauth-token without one or when T3 bypasses the keyring. It stores no OAuth client, so T3 cannot refresh it.
-const CliToken = Schema.Struct({
-  token: Schema.Struct({
-    access_token: Schema.NonEmptyString,
-    refresh_token: Schema.optional(Schema.String),
-    expiry: Schema.optional(Schema.String),
-  }),
-});
-const TokenResponse = Schema.Struct({
-  access_token: Schema.NonEmptyString,
-  expires_in: Schema.Number.check(Schema.isGreaterThan(0)),
-});
 const UserInfo = Schema.Struct({ id: Schema.NonEmptyString });
-const Quota = Schema.Struct({
+const SummaryQuota = Schema.Struct({
   remainingFraction: Schema.optional(Schema.Number),
   resetTime: Schema.optional(Schema.String),
 });
-const Bucket = Schema.Struct({
-  ...Quota.fields,
+const SummaryBucket = Schema.Struct({
+  ...SummaryQuota.fields,
   bucketId: Schema.NonEmptyString,
   window: Schema.optional(Schema.String),
   displayName: Schema.optional(Schema.String),
@@ -84,74 +100,15 @@ const Summary = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         displayName: Schema.optional(Schema.String),
-        buckets: Schema.optional(Schema.Array(Bucket)),
+        buckets: Schema.optional(Schema.Array(SummaryBucket)),
       }),
     ),
   ),
-  buckets: Schema.optional(Schema.Array(Bucket)),
-});
-const Models = Schema.Struct({
-  models: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      modelProvider: Schema.optional(Schema.String),
-      quotaInfo: Schema.optional(Quota),
-      weeklyQuotaInfo: Schema.optional(Quota),
-    }),
-  ),
+  buckets: Schema.optional(Schema.Array(SummaryBucket)),
 });
 
-const decodeTokenFile = Schema.decodeEffect(Schema.fromJsonString(TokenFile));
-const decodeCliToken = Schema.decodeEffect(Schema.fromJsonString(CliToken));
-const decodeTokenResponse = Schema.decodeUnknownEffect(TokenResponse);
 const decodeUserInfo = Schema.decodeUnknownEffect(UserInfo);
 const decodeSummary = Schema.decodeUnknownEffect(Summary);
-const decodeModels = Schema.decodeUnknownEffect(Models);
-
-/** The CLI renews before expiry, so a token that lapses within a minute no longer counts. */
-const isCliTokenFresh = (expiry: string | undefined, nowMs: number) =>
-  Date.parse(expiry ?? "") > nowMs + 60_000;
-
-function iso(value: string | undefined): string | undefined {
-  const parsed = value ? DateTime.make(value) : Option.none();
-  return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : undefined;
-}
-
-function quotaWindow(
-  id: string,
-  label: string,
-  quota: typeof Quota.Type,
-  kind: ServerProviderUsageWindow["kind"] = "other",
-  windowDurationMins?: number,
-): ServerProviderUsageWindow | undefined {
-  if (quota.remainingFraction === undefined || !Number.isFinite(quota.remainingFraction)) {
-    return undefined;
-  }
-  const resetsAt = iso(quota.resetTime);
-  return {
-    id,
-    label,
-    kind,
-    usedPercent: (1 - Math.max(0, Math.min(1, quota.remainingFraction))) * 100,
-    ...(resetsAt ? { resetsAt } : {}),
-    ...(windowDurationMins === undefined ? {} : { windowDurationMins }),
-  };
-}
-
-function summaryResetTime(
-  bucket: typeof Bucket.Type,
-  windowDurationMins: number | undefined,
-  requestedAt: number,
-): string | undefined {
-  // Untouched summary buckets report a rolling full-window reset.
-  const untouched =
-    bucket.remainingFraction === 1 &&
-    bucket.description === undefined &&
-    windowDurationMins !== undefined &&
-    Math.abs(Date.parse(bucket.resetTime ?? "") - requestedAt - windowDurationMins * 60_000) <=
-      60_000;
-  return untouched ? undefined : bucket.resetTime;
-}
 
 const sha256 = Effect.fnUntraced(function* (text: string) {
   const digest = yield* (yield* Digest.Digest).digest(
@@ -161,419 +118,549 @@ const sha256 = Effect.fnUntraced(function* (text: string) {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 });
 
-/** go-keyring stores UTF-8, which it prefixes and encodes on macOS. */
-export function decodeGoKeyringSecret(secret: ArrayLike<number>): string {
-  // The binding resolves a plain number array at runtime despite its Uint8Array type.
-  const text = new TextDecoder().decode(Uint8Array.from(secret));
-  if (text.startsWith("go-keyring-base64:")) {
-    return Buffer.from(text.slice("go-keyring-base64:".length), "base64").toString("utf8");
-  }
-  if (text.startsWith("go-keyring-encoded:")) {
-    return Buffer.from(text.slice("go-keyring-encoded:".length), "hex").toString("utf8");
-  }
-  return text;
-}
-
-class AntigravityKeyringError extends Schema.TaggedError<AntigravityKeyringError>()(
-  "AntigravityKeyringError",
-  { cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return "Could not read the Antigravity sign-in from the system keyring.";
-  }
-}
-
-// A single-executable server resolves packages on disk only through `require`.
-const requireExternal = NodeModule.createRequire(import.meta.url);
-
-/**
- * go-keyring's Windows target is `gemini:antigravity`; @napi-rs/keyring reads `antigravity.gemini`,
- * and its `withTarget` overwrites the target with an empty secret before reading.
- */
-export function readWindowsCliCredential(
-  architecture: NodeJS.Architecture,
-): Uint8Array | undefined {
-  // CREDENTIALW offsets and the pointers below are 64-bit.
-  if (architecture !== "x64" && architecture !== "arm64") {
-    throw new Error(`no credential access on ${architecture}`);
-  }
-  const { DataType, load, open } = requireExternal("ffi-rs") as typeof import("ffi-rs");
-  open({ library: "t3-advapi32", path: "advapi32.dll" });
-  open({ library: "t3-kernel32", path: "kernel32.dll" });
-  const copy = (into: Buffer, from: bigint) =>
-    load({
-      library: "t3-kernel32",
-      funcName: "RtlMoveMemory",
-      retType: DataType.Void,
-      paramsType: [DataType.U8Array, DataType.BigInt, DataType.BigInt],
-      paramsValue: [into, from, BigInt(into.length)],
-    });
-  const out = Buffer.alloc(8);
-  const read = load({
-    library: "t3-advapi32",
-    funcName: "CredReadW",
-    retType: DataType.I32,
-    // CRED_TYPE_GENERIC
-    paramsType: [DataType.WString, DataType.U32, DataType.U32, DataType.U8Array],
-    paramsValue: ["gemini:antigravity", 1, 0, out],
-    errno: true as const,
-  });
-  if (read.value === 0) {
-    // ERROR_NOT_FOUND
-    if (read.errnoCode === 1168) return undefined;
-    throw new Error(`CredReadW failed with Windows error ${read.errnoCode}`);
-  }
-  const credential = out.readBigUInt64LE();
-  try {
-    // CredentialBlobSize is a DWORD at 32 and CredentialBlob a pointer at 40.
-    const header = Buffer.alloc(48);
-    copy(header, credential);
-    const size = header.readUInt32LE(32);
-    if (size === 0) return undefined;
-    const blob = Buffer.alloc(size);
-    copy(blob, header.readBigUInt64LE(40));
-    return blob;
-  } finally {
-    load({
-      library: "t3-advapi32",
-      funcName: "CredFree",
-      retType: DataType.Void,
-      paramsType: [DataType.BigInt],
-      paramsValue: [credential],
-    });
-  }
-}
-
-// Loaded lazily: a native binding that fails to load must not take the provider down.
-const readCliKeyringSecret = (platform: NodeJS.Platform, architecture: NodeJS.Architecture) =>
-  Effect.tryPromise({
-    try: async () => {
-      const secret =
-        platform === "win32"
-          ? readWindowsCliCredential(architecture)
-          : await new (
-              requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring")
-            ).AsyncEntry("gemini", "antigravity").getSecret();
-      return secret ? decodeGoKeyringSecret(secret) : undefined;
-    },
-    catch: (cause) => new AntigravityKeyringError({ cause }),
-  });
-
 /** Keys an account by its Google ID, which matches across machines and hubs; refresh tokens do not. */
 export const antigravityAccountFingerprint = (userInfo: unknown) =>
   decodeUserInfo(userInfo).pipe(Effect.flatMap((info) => sha256(`google-account\0${info.id}`)));
 
-/** Windows from a `retrieveUserQuotaSummary` answer requested at `requestedAt`. */
-export const antigravitySummaryWindows = (response: unknown, requestedAt: number) =>
-  decodeSummary(response).pipe(Effect.map((summary) => summaryWindows(summary, requestedAt)));
-
-function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
-  const windows = new Map<string, ServerProviderUsageWindow>();
-  const groups = summary.groups?.some((group) => group.buckets?.length)
-    ? summary.groups
-    : [{ buckets: summary.buckets }];
-  for (const group of groups ?? []) {
-    for (const bucket of group.buckets ?? []) {
-      if (bucket.disabled) continue;
-      // Argon and Carbon are metered separately from the default Gemini buckets.
-      const family = bucket.bucketId.startsWith("gemini-argon-")
-        ? group.displayName?.trim() || "Gemini Argon"
-        : bucket.bucketId.startsWith("gemini-carbon-")
-          ? group.displayName?.trim() || "Gemini Carbon"
-          : bucket.bucketId.startsWith("gemini-")
-            ? "Gemini"
-            : bucket.bucketId.startsWith("3p-")
-              ? "Claude & GPT (shared)"
-              : group.displayName?.trim() || bucket.bucketId;
-      const weekly = bucket.window === "weekly";
-      const session = bucket.window === "5h";
-      const windowDurationMins = SUMMARY_WINDOW_MINS.get(bucket.window ?? "");
-      const window = quotaWindow(
-        bucket.bucketId,
-        `${family} · ${weekly ? "Weekly" : session ? "5-hour" : bucket.displayName?.trim() || "Quota"}`,
-        { ...bucket, resetTime: summaryResetTime(bucket, windowDurationMins, requestedAt) },
-        weekly ? "weekly" : session ? "session" : "other",
-        windowDurationMins,
-      );
-      if (window) windows.set(window.id, window);
-    }
-  }
-  return [...windows.values()];
+function normalizeResetIso(
+  raw: string | undefined,
+  remainingFraction: number | undefined,
+  description: string | undefined,
+  windowDurationMins: number | undefined,
+  requestedAt: number,
+): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed) || parsed < MIN_VALID_RESET_MS) return undefined;
+  // Untouched summary buckets can report a rolling full-window reset.
+  const untouched =
+    remainingFraction === 1 &&
+    description === undefined &&
+    windowDurationMins !== undefined &&
+    Math.abs(parsed - requestedAt - windowDurationMins * 60_000) <= 60_000;
+  return untouched ? undefined : DateTime.formatIso(DateTime.makeUnsafe(parsed));
 }
 
-/** Older accounts expose model quotas without a window length. Do not invent a reset cadence. */
-function modelWindows(models: typeof Models.Type) {
-  const windows = new Map<string, ServerProviderUsageWindow>();
-  for (const [modelId, model] of Object.entries(models.models)) {
-    const family =
-      model.modelProvider === "MODEL_PROVIDER_GOOGLE" || modelId.startsWith("gemini-")
-        ? "Gemini"
-        : model.modelProvider === "MODEL_PROVIDER_ANTHROPIC" || modelId.startsWith("claude-")
-          ? "Claude"
-          : model.modelProvider === "MODEL_PROVIDER_OPENAI" || modelId.startsWith("gpt-")
-            ? "GPT"
-            : undefined;
-    if (!family) continue;
-    for (const [suffix, quota] of [
-      ["quota", model.quotaInfo],
-      ["weekly", model.weeklyQuotaInfo],
-    ] as const) {
-      if (!quota) continue;
-      const window = quotaWindow(
-        `${family.toLowerCase()}-${suffix}`,
-        `${family} · ${suffix === "weekly" ? "Weekly" : "Reported quota"}`,
-        quota,
-        suffix === "weekly" ? "weekly" : "other",
-        suffix === "weekly" ? 7 * 24 * 60 : undefined,
-      );
-      if (!window) continue;
-      const previous = windows.get(window.id);
-      if (!previous || window.usedPercent > previous.usedPercent) windows.set(window.id, window);
+function buildQuotaWindow(input: {
+  readonly id: string;
+  readonly label: string;
+  readonly remainingFraction: number | undefined;
+  readonly resetTime: string | undefined;
+  readonly description: string | undefined;
+  readonly kind: ServerProviderUsageWindow["kind"];
+  readonly windowDurationMins: number | undefined;
+  readonly requestedAt: number;
+}): ServerProviderUsageWindow | undefined {
+  if (input.remainingFraction === undefined || !Number.isFinite(input.remainingFraction)) {
+    return undefined;
+  }
+  const resetsAt = normalizeResetIso(
+    input.resetTime,
+    input.remainingFraction,
+    input.description,
+    input.windowDurationMins,
+    input.requestedAt,
+  );
+  return {
+    id: input.id,
+    label: input.label,
+    kind: input.kind,
+    usedPercent: (1 - Math.max(0, Math.min(1, input.remainingFraction))) * 100,
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(input.windowDurationMins === undefined
+      ? {}
+      : { windowDurationMins: input.windowDurationMins }),
+  };
+}
+
+function familyLabelForBucket(id: string, groupName: string | undefined): string {
+  // Argon and Carbon are metered separately from the default Gemini buckets.
+  if (id.startsWith("gemini-argon-")) return groupName?.trim() || "Gemini Argon";
+  if (id.startsWith("gemini-carbon-")) return groupName?.trim() || "Gemini Carbon";
+  if (id.startsWith("gemini-")) return "Gemini";
+  if (id.startsWith("3p-")) return "Claude & GPT (shared)";
+  return groupName?.trim() || id;
+}
+
+/** Windows from a `retrieveUserQuotaSummary` answer requested at `requestedAt` (used by cliproxyApi). */
+export const antigravitySummaryWindows = (response: unknown, requestedAt: number) =>
+  decodeSummary(response).pipe(
+    Effect.map((summary) => {
+      const windows = new Map<string, ServerProviderUsageWindow>();
+      const groups = summary.groups?.some((group) => group.buckets?.length)
+        ? summary.groups
+        : [{ buckets: summary.buckets }];
+      for (const group of groups ?? []) {
+        for (const bucket of group.buckets ?? []) {
+          if (bucket.disabled) continue;
+          const weekly = bucket.window === "weekly";
+          const session = bucket.window === "5h";
+          const windowDurationMins = SUMMARY_WINDOW_MINS.get(bucket.window ?? "");
+          const window = buildQuotaWindow({
+            id: bucket.bucketId,
+            label: `${familyLabelForBucket(bucket.bucketId, group.displayName)} · ${
+              weekly ? "Weekly" : session ? "5-hour" : bucket.displayName?.trim() || "Quota"
+            }`,
+            remainingFraction: bucket.remainingFraction,
+            resetTime: bucket.resetTime,
+            description: bucket.description,
+            kind: weekly ? "weekly" : session ? "session" : "other",
+            windowDurationMins,
+            requestedAt,
+          });
+          if (window) windows.set(window.id, window);
+        }
+      }
+      return [...windows.values()];
+    }),
+  );
+
+const CliBucket = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  window: Schema.optional(Schema.String),
+  remaining_fraction: Schema.optional(Schema.Number),
+  reset_time: Schema.optional(Schema.String),
+  disabled: Schema.optional(Schema.Boolean),
+});
+
+const CliGroup = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  buckets: Schema.optional(Schema.Array(CliBucket)),
+});
+
+const CliUsageEnvelope = Schema.Struct({
+  status: Schema.Literal("SUCCESS"),
+  command: Schema.Struct({
+    name: Schema.Literal("usage"),
+    data: Schema.Struct({
+      groups: Schema.Array(CliGroup),
+    }),
+  }),
+});
+
+const CliModelTurnEnvelope = Schema.Struct({
+  num_turns: Schema.optional(Schema.Number),
+  conversation_id: Schema.optional(Schema.String),
+});
+
+const StructuredAgyError = Schema.Struct({
+  status: Schema.optional(Schema.String),
+  error_code: Schema.optional(Schema.Number),
+});
+
+const decodeJsonObject = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const decodeCliUsageEnvelope = Schema.decodeUnknownOption(CliUsageEnvelope);
+const decodeCliModelTurnEnvelope = Schema.decodeUnknownOption(CliModelTurnEnvelope);
+const decodeStructuredAgyError = Schema.decodeUnknownOption(
+  Schema.fromJsonString(StructuredAgyError),
+);
+
+function parsedJsonLines(stdout: string): ReadonlyArray<Record<string, unknown>> {
+  const objects: Array<Record<string, unknown>> = [];
+  for (const line of stdout.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    const parsed = decodeJsonObject(trimmed);
+    if (Option.isSome(parsed)) objects.push(parsed.value);
+  }
+  return objects;
+}
+
+/**
+ * Parses `agy -p /usage --output-format json` stdout into Antigravity usage windows.
+ * Returns `undefined` when stdout does not contain a valid `usage` SUCCESS envelope.
+ */
+export function antigravityCliUsageWindows(
+  stdout: string,
+  requestedAt: number,
+): ReadonlyArray<ServerProviderUsageWindow> | undefined {
+  for (const candidate of parsedJsonLines(stdout)) {
+    const decoded = decodeCliUsageEnvelope(candidate);
+    if (Option.isNone(decoded)) continue;
+    const windows = new Map<string, ServerProviderUsageWindow>();
+    for (const group of decoded.value.command.data.groups) {
+      for (const bucket of group.buckets ?? []) {
+        if (bucket.disabled) continue;
+        const id = bucket.id?.trim();
+        if (!id) continue;
+        const weekly = bucket.window === "weekly";
+        const session = bucket.window === "5h";
+        const windowDurationMins = SUMMARY_WINDOW_MINS.get(bucket.window ?? "");
+        const window = buildQuotaWindow({
+          id,
+          label: `${familyLabelForBucket(id, group.name)} · ${
+            weekly ? "Weekly" : session ? "5-hour" : bucket.name?.trim() || "Quota"
+          }`,
+          remainingFraction: bucket.remaining_fraction,
+          resetTime: bucket.reset_time,
+          description: bucket.description,
+          kind: weekly ? "weekly" : session ? "session" : "other",
+          windowDurationMins,
+          requestedAt,
+        });
+        if (window) windows.set(window.id, window);
+      }
+    }
+    return [...windows.values()];
+  }
+  return undefined;
+}
+
+/**
+ * Unknown slash commands in print mode can fall back to billed model turns.
+ * Any non-zero turn count or conversation ID must latch polling off for that binary.
+ */
+export function antigravityOutputShowsModelTurn(stdout: string): boolean {
+  for (const candidate of parsedJsonLines(stdout)) {
+    const decoded = decodeCliModelTurnEnvelope(candidate);
+    if (Option.isNone(decoded)) continue;
+    const { num_turns, conversation_id } = decoded.value;
+    if (typeof num_turns === "number" && num_turns > 0) return true;
+    if (typeof conversation_id === "string" && conversation_id.trim().length > 0) return true;
+  }
+  return false;
+}
+
+function extractSemver(raw: string): string | undefined {
+  const match = raw.match(/\bv?(\d+\.\d+\.\d+)\b/iu);
+  const version = match?.[1];
+  return version && parseSemver(version) !== null ? version : undefined;
+}
+
+function classifyCliVersion(raw: string): "supported" | "unsupported" | "unknown" {
+  const version = extractSemver(raw);
+  if (version === undefined) return "unknown";
+  return compareSemverVersions(version, MIN_USAGE_CLI_VERSION) >= 0 ? "supported" : "unsupported";
+}
+
+function outputLooksSignedOut(output: string): boolean {
+  if (!output) return false;
+  const lowered = output.toLowerCase();
+  if (SIGNED_OUT_PHRASES.some((phrase) => lowered.includes(phrase))) return true;
+  for (const line of output.split(/\r?\n/u)) {
+    const index = line.indexOf("AGY_ERROR:");
+    if (index === -1) continue;
+    const parsed = decodeStructuredAgyError(line.slice(index + "AGY_ERROR:".length).trim());
+    if (Option.isNone(parsed)) continue;
+    if (
+      parsed.value.status?.toUpperCase() === "UNAUTHENTICATED" ||
+      parsed.value.error_code === 401
+    ) {
+      return true;
     }
   }
-  return [...windows.values()];
+  return false;
+}
+
+function buildUsageCliEnv(input: {
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly profileDirectory: string;
+  readonly stagedHomeDirectory: string | undefined;
+}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.baseEnv)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (
+      REMOVED_ENV_KEYS.has(upper) ||
+      upper.startsWith("ANTIGRAVITY_") ||
+      upper.startsWith("AGY_")
+    ) {
+      continue;
+    }
+    if (input.stagedHomeDirectory && (upper === "HOME" || upper === "USERPROFILE")) {
+      continue;
+    }
+    env[key] = value;
+  }
+  if (input.stagedHomeDirectory) {
+    // T3 runs `agy acp` in file-storage mode (`SSH_CONNECTION`), storing the profile token under
+    // `<profile>/antigravity-acp/antigravity-oauth-token`. Root `agy -p /usage` reads file-stored
+    // tokens from `<HOME|USERPROFILE>/.gemini/antigravity-cli/antigravity-oauth-token`, so staging
+    // a scoped ephemeral home binds the official CLI query to this exact instance's profile.
+    env.HOME = input.stagedHomeDirectory;
+    env.USERPROFILE = input.stagedHomeDirectory;
+    env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+    env.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  } else {
+    env.GEMINI_HOME = input.profileDirectory;
+  }
+  // agy requires "true" (not "1") to suppress background self-updates during probes.
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  return env;
 }
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
-  readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
-  readonly readKeyringSecret?: Effect.Effect<string | undefined, AntigravityKeyringError>;
-  /**
-   * Runs the agent's sign-in without a session, which makes the CLI renew its stored token.
-   * Undefined when the driver cannot start the agent for this account.
-   */
-  readonly renewCliToken?: Effect.Effect<void, ProviderSetupError>;
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly profileDirectory: string;
+  readonly resolveExecutable: Effect.Effect<AntigravityExecutable, AntigravityInstallationError>;
 }) {
-  const fs = yield* FileSystem.FileSystem;
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
-  const crypto = yield* Digest.Digest;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = yield* HostProcess.Platform;
-  const architecture = yield* HostProcess.Architecture;
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "acp_token.json");
-  const cliTokenPath = path.join(
-    input.profileDirectory,
-    "antigravity-acp",
-    "antigravity-oauth-token",
-  );
-  const readKeyringSecret = input.readKeyringSecret ?? readCliKeyringSecret(platform, architecture);
-  let cached:
-    | { fingerprint: string; account: string; accessToken: string; expiresAt: number }
-    | undefined;
-  let generation = 0;
-  let lastRenewalFailure: { readonly stored: string; readonly at: number } | undefined;
 
-  // Read on demand: a renewal rewrites this entry, so a probe must not reuse an earlier copy.
-  const readStoredCliToken = Effect.gen(function* () {
-    return (yield* fs.exists(cliTokenPath))
-      ? yield* fs.readFileString(cliTokenPath)
-      : input.authMethod === "oauth-business"
-        ? yield* readKeyringSecret
-        : undefined;
+  let generation = 0;
+  let cached: { readonly limits: ServerProviderUsageLimits; readonly cachedAt: number } | undefined;
+  let verifiedVersion: { readonly path: string; readonly supported: boolean } | undefined;
+  let latchedModelTurnPath: string | undefined;
+
+  const checkVersion = Effect.fn("antigravityUsageLimits.checkVersion")(function* (
+    executable: AntigravityExecutable,
+    env: Record<string, string>,
+  ): Effect.fn.Return<"supported" | "unsupported" | "failed"> {
+    if (executable.version !== null) {
+      const classified = classifyCliVersion(executable.version);
+      return classified === "supported" ? "supported" : "unsupported";
+    }
+    if (verifiedVersion?.path === executable.executablePath) {
+      return verifiedVersion.supported ? "supported" : "unsupported";
+    }
+    const versionProbe = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const child = yield* spawner.spawn(
+          ChildProcess.make(executable.executablePath, ["--version"], {
+            env,
+            extendEnv: false,
+            shell: false,
+            stdin: "ignore",
+          }),
+        );
+        const [stdout, stderr, exitCode] = yield* Effect.all(
+          [
+            collectUint8StreamText({ stream: child.stdout, maxBytes: 4_096 }),
+            collectUint8StreamText({ stream: child.stderr, maxBytes: 4_096 }),
+            child.exitCode,
+          ],
+          { concurrency: "unbounded" },
+        );
+        return { exitCode: Number(exitCode), output: `${stdout.text}\n${stderr.text}` };
+      }),
+    ).pipe(Effect.timeout(VERSION_TIMEOUT), Effect.option);
+    // Keep transient failures/timeouts retryable; only cache a decisive semver result.
+    if (Option.isNone(versionProbe) || versionProbe.value.exitCode !== 0) {
+      return "failed";
+    }
+    const classified = classifyCliVersion(versionProbe.value.output);
+    if (classified === "unknown") {
+      return "failed";
+    }
+    verifiedVersion = { path: executable.executablePath, supported: classified === "supported" };
+    return classified;
   });
 
-  const request = (request: HttpClientRequest.HttpClientRequest) =>
-    client.execute(request).pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, MANUAL_REDIRECT),
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap((response) => response.json),
-      Effect.timeout("10 seconds"),
-    );
-  const read = Effect.gen(function* () {
-    const startedGeneration = generation;
+  const read = Effect.fn("antigravityUsageLimits.read")(function* () {
+    const readGeneration = generation;
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const requestedAt = yield* Clock.currentTimeMillis;
+
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    const now = yield* Clock.currentTimeMillis;
-    let accessToken: string;
-    let account: string;
-    let projectId: string | undefined;
-    if (!(yield* fs.exists(tokenPath))) {
-      cached = undefined;
-      // Google account instances bypass the keyring, whose one entry every profile shares.
-      const stored = yield* readStoredCliToken;
-      if (stored === undefined) {
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: CLI_SIGN_IN_MESSAGE,
+
+    if (cached !== undefined && requestedAt - cached.cachedAt < CACHE_TTL_MS) {
+      return cached.limits;
+    }
+
+    const executableOption = yield* input.resolveExecutable.pipe(Effect.option);
+    if (Option.isNone(executableOption)) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "probeFailed",
+        message: "Antigravity CLI is not available to read usage limits.",
+      });
+    }
+    const executable = executableOption.value;
+
+    if (latchedModelTurnPath === executable.executablePath) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: "Antigravity CLI did not handle /usage as a quota command.",
+      });
+    }
+
+    const versionEnv = buildUsageCliEnv({
+      baseEnv: input.baseEnv,
+      profileDirectory: input.profileDirectory,
+      stagedHomeDirectory: undefined,
+    });
+    const versionStatus = yield* checkVersion(executable, versionEnv);
+    if (versionStatus === "unsupported") {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: `Antigravity CLI ${MIN_USAGE_CLI_VERSION} or newer is required to read usage limits.`,
+      });
+    }
+    if (versionStatus === "failed") {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "probeFailed",
+        message: "Could not verify the Antigravity CLI version. Refresh limits to retry.",
+      });
+    }
+
+    const nullDevice = platform === "win32" ? "NUL" : "/dev/null";
+    const profileTokenPath = path.join(
+      input.profileDirectory,
+      "antigravity-acp",
+      "antigravity-oauth-token",
+    );
+
+    const outcome = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-usage-",
         });
-      }
-      let token = (yield* decodeCliToken(stored)).token;
-      if (!isCliTokenFresh(token.expiry, now)) {
-        const coolingDown =
-          lastRenewalFailure !== undefined &&
-          lastRenewalFailure.stored === stored &&
-          now - lastRenewalFailure.at < CLI_RENEWAL_FAILURE_COOLDOWN_MS;
-        const renewal = input.renewCliToken;
-        if (renewal === undefined || !token.refresh_token?.trim() || coolingDown) {
-          return makeUnavailableUsageLimits({
-            checkedAt,
-            reason: "probeFailed",
-            message: CLI_TOKEN_EXPIRED_MESSAGE,
-          });
+
+        let stagedHomeDirectory: string | undefined;
+        const hasProfileToken = yield* fileSystem
+          .exists(profileTokenPath)
+          .pipe(Effect.orElseSucceed(() => false));
+        if (hasProfileToken) {
+          const stagedCliDir = path.join(cwd, ".gemini", "antigravity-cli");
+          const stagedTokenPath = path.join(stagedCliDir, "antigravity-oauth-token");
+          const staged = yield* fileSystem.makeDirectory(stagedCliDir, { recursive: true }).pipe(
+            Effect.andThen(fileSystem.copyFile(profileTokenPath, stagedTokenPath)),
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+          if (staged) {
+            stagedHomeDirectory = cwd;
+          }
         }
-        const outcome = yield* renewal.pipe(Effect.timeout(CLI_RENEWAL_TIMEOUT), Effect.result);
-        if (Result.isSuccess(outcome)) {
-          const storedAfter = yield* readStoredCliToken;
-          if (storedAfter === undefined) {
-            return makeUnavailableUsageLimits({
-              checkedAt,
-              reason: "unsupported",
-              message: CLI_SIGN_IN_MESSAGE,
-            });
-          }
-          const nowAfter = yield* Clock.currentTimeMillis;
-          const decodedAfter = yield* decodeCliToken(storedAfter).pipe(Effect.result);
-          if (
-            Result.isSuccess(decodedAfter) &&
-            isCliTokenFresh(decodedAfter.success.token.expiry, nowAfter)
-          ) {
-            lastRenewalFailure = undefined;
-            token = decodedAfter.success.token;
-          } else {
-            if (generation === startedGeneration) {
-              lastRenewalFailure = { stored, at: nowAfter };
-            }
-            return makeUnavailableUsageLimits({
-              checkedAt,
-              reason: "probeFailed",
-              message: CLI_TOKEN_EXPIRED_MESSAGE,
-            });
-          }
-        } else {
-          // Never surface the cause: it may quote the agent's output or the token itself.
-          if (generation === startedGeneration) {
-            lastRenewalFailure = { stored, at: now };
-          }
-          return makeUnavailableUsageLimits({
-            checkedAt,
-            reason: "probeFailed",
-            message: CLI_TOKEN_EXPIRED_MESSAGE,
-          });
-        }
-      }
-      accessToken = token.access_token;
-      account = yield* request(
-        HttpClientRequest.get("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
-          HttpClientRequest.setHeaders({ Authorization: `Bearer ${accessToken}` }),
-        ),
-      ).pipe(
-        Effect.flatMap(antigravityAccountFingerprint),
-        Effect.catch(() => sha256(`antigravity-cli\0${token.refresh_token || accessToken}`)),
-      );
-    } else {
-      const token = yield* fs.readFileString(tokenPath).pipe(Effect.flatMap(decodeTokenFile));
-      projectId = token.project_id;
-      const fingerprint = yield* sha256(
-        `${token.client_id}\0${token.refresh_token}\0${token.project_id ?? ""}`,
-      );
-      if (cached?.fingerprint !== fingerprint || cached.expiresAt <= now + 60_000) {
-        cached = undefined;
-        const refreshed = yield* request(
-          HttpClientRequest.post("https://oauth2.googleapis.com/token").pipe(
-            HttpClientRequest.bodyUrlParams({
-              client_id: token.client_id,
-              client_secret: token.client_secret,
-              refresh_token: token.refresh_token,
-              grant_type: "refresh_token",
+
+        const env = buildUsageCliEnv({
+          baseEnv: input.baseEnv,
+          profileDirectory: input.profileDirectory,
+          stagedHomeDirectory,
+        });
+
+        const child = yield* spawner.spawn(
+          ChildProcess.make(
+            executable.executablePath,
+            [
+              "-p",
+              "/usage",
+              "--output-format",
+              "json",
+              "--print-timeout",
+              "20s",
+              "--log-file",
+              nullDevice,
+            ],
+            {
+              cwd,
+              env,
+              extendEnv: false,
+              shell: false,
+              stdin: "ignore",
+            },
+          ),
+        );
+        let interactiveSignIn = false;
+        let stderrBytes = 0;
+        const stderrChunks: string[] = [];
+        const decoder = new TextDecoder();
+        const collectStderr = child.stderr.pipe(
+          Stream.runForEach((chunk) =>
+            Effect.gen(function* () {
+              if (stderrBytes < MAX_OUTPUT_BYTES) {
+                const slice =
+                  chunk.byteLength > MAX_OUTPUT_BYTES - stderrBytes
+                    ? chunk.subarray(0, MAX_OUTPUT_BYTES - stderrBytes)
+                    : chunk;
+                stderrBytes += slice.byteLength;
+                stderrChunks.push(decoder.decode(slice, { stream: true }));
+              }
+              if (
+                !interactiveSignIn &&
+                stderrChunks.join("").includes(INTERACTIVE_SIGN_IN_MARKER)
+              ) {
+                interactiveSignIn = true;
+                yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
+              }
             }),
           ),
-        ).pipe(Effect.flatMap(decodeTokenResponse));
-        accessToken = refreshed.access_token;
-        // Use Google account IDs to merge accounts across environments; refresh tokens differ per machine.
-        account = yield* request(
-          HttpClientRequest.get("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
-            HttpClientRequest.setHeaders({ Authorization: `Bearer ${accessToken}` }),
-          ),
-        ).pipe(
-          Effect.flatMap(antigravityAccountFingerprint),
-          Effect.orElseSucceed(() => fingerprint),
         );
-        if (generation === startedGeneration) {
-          cached = {
-            fingerprint,
-            account,
-            accessToken,
-            expiresAt: now + refreshed.expires_in * 1000,
-          };
-        }
-      } else {
-        accessToken = cached.accessToken;
-        account = cached.account;
-      }
+        const [stdout] = yield* Effect.all(
+          [
+            collectUint8StreamText({ stream: child.stdout, maxBytes: MAX_OUTPUT_BYTES }),
+            collectStderr,
+            child.exitCode.pipe(Effect.ignore),
+          ],
+          { concurrency: "unbounded" },
+        );
+        stderrChunks.push(decoder.decode());
+        return {
+          stdout: stdout.text,
+          stderr: stderrChunks.join(""),
+          interactiveSignIn,
+        };
+      }),
+    );
+
+    if (antigravityOutputShowsModelTurn(outcome.stdout)) {
+      if (readGeneration === generation) latchedModelTurnPath = executable.executablePath;
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: "Antigravity CLI did not handle /usage as a quota command.",
+      });
     }
-    const endpoints = ENDPOINTS[input.authMethod];
-    // Merge endpoints because quota groups differ; the metered host's reading of a bucket wins.
-    const fetchWindows = Effect.fn("AntigravityUsageProbe.fetchWindows")(function* <E>(
-      operation: string,
-      parse: (
-        response: unknown,
-        requestedAt: number,
-      ) => Effect.Effect<ServerProviderUsageWindow[], E>,
+
+    if (
+      outcome.interactiveSignIn ||
+      outputLooksSignedOut(outcome.stderr) ||
+      outputLooksSignedOut(outcome.stdout)
     ) {
-      const responses = yield* Effect.forEach(
-        endpoints,
-        (endpoint) =>
-          Effect.gen(function* () {
-            // Capture each request after auth, so refresh latency does not widen the tolerance.
-            const requestedAt = yield* Clock.currentTimeMillis;
-            return yield* request(
-              HttpClientRequest.post(`${endpoint}/v1internal:${operation}`).pipe(
-                HttpClientRequest.setHeaders({
-                  Authorization: `Bearer ${accessToken}`,
-                  "User-Agent": antigravityUserAgent(platform, architecture),
-                }),
-                HttpClientRequest.bodyJsonUnsafe(projectId ? { project: projectId } : {}),
-              ),
-            ).pipe(
-              Effect.flatMap((response) => parse(response, requestedAt)),
-              Effect.orElseSucceed(() => []),
-            );
-          }),
-        { concurrency: "unbounded" },
-      );
-      const windows = new Map<string, ServerProviderUsageWindow>();
-      for (const window of responses.flat()) {
-        if (!windows.has(window.id)) windows.set(window.id, window);
-      }
-      return [...windows.values()];
-    });
-    const summary = yield* fetchWindows("retrieveUserQuotaSummary", antigravitySummaryWindows);
-    const windows = summary.length
-      ? summary
-      : yield* fetchWindows("fetchAvailableModels", (response) =>
-          decodeModels(response).pipe(Effect.map(modelWindows)),
-        );
-    if (windows.length === 0) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "probeFailed",
+        message: "Sign in to Antigravity to view usage limits.",
+      });
+    }
+
+    const windows = antigravityCliUsageWindows(outcome.stdout, requestedAt);
+    if (!windows || windows.length === 0) {
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "probeFailed",
         message: "Antigravity did not return usable quota information.",
       });
     }
-    return { ...makeUsageLimits({ checkedAt, windows }), credentialFingerprint: account };
+
+    const limits = makeUsageLimits({ checkedAt, windows });
+    if (readGeneration === generation) {
+      cached = { limits, cachedAt: requestedAt };
+    }
+    return limits;
   });
-  const probe = read.pipe(
-    Effect.provideService(Digest.Digest, crypto),
-    // A silent renewal may run before the quota request; allow for both.
-    Effect.timeout("45 seconds"),
+
+  const probe: Effect.Effect<ServerProviderUsageLimits> = read().pipe(
+    Effect.timeout(USAGE_PROBE_TIMEOUT),
     Effect.catch(() =>
       Effect.gen(function* () {
         return makeUnavailableUsageLimits({
           checkedAt: DateTime.formatIso(yield* DateTime.now),
           reason: "probeFailed",
-          message: "Could not read Antigravity limits. Refresh provider status to retry.",
+          message: "Could not read Antigravity limits. Click Refresh to retry.",
         });
       }),
     ),
   );
+
   return {
     probe,
     clear: Effect.sync(() => {
       cached = undefined;
-      lastRenewalFailure = undefined;
       generation++;
     }),
   };
