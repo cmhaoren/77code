@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   type ModelSelection,
+  type ProviderQuotaCycleRatio,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -1148,4 +1149,582 @@ export function collectProviderUsageLimits(
     }
   }
   return { createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)), accounts, notices };
+}
+
+const QUOTA_HEALTHY_RUNWAY_MIN_PERCENT = 10;
+/**
+ * Default empirical cycle equivalence:
+ * 100% 5h ≈ 25% weekly (4x) ≈ 12.5% monthly (8x); when no 5h window exists, 100% weekly ≈ 50% monthly (2x).
+ */
+export const DEFAULT_QUOTA_WEEKLY_PERCENT_PER_SHORT = 25;
+export const DEFAULT_QUOTA_MONTHLY_PERCENT_PER_SHORT = 12.5;
+export const DEFAULT_QUOTA_MONTHLY_PERCENT_PER_WEEK = 50;
+const QUOTA_RUNWAY_WEIGHT = 0.9;
+const QUOTA_LONG_HEALTH_WEIGHT = 0.1;
+const DAY_MINS = 24 * 60;
+
+interface ResolvedCycleMultipliers {
+  readonly weekToShort: number;
+  readonly monthToShort: number;
+  readonly monthToWeek: number;
+}
+
+function resolveQuotaCycleMultipliers(
+  ratio: ProviderQuotaCycleRatio | undefined,
+  hasShortWindow: boolean,
+): ResolvedCycleMultipliers {
+  const weeklyPerShort =
+    ratio?.weeklyPercentPerShort !== undefined && ratio.weeklyPercentPerShort > 0
+      ? ratio.weeklyPercentPerShort
+      : DEFAULT_QUOTA_WEEKLY_PERCENT_PER_SHORT;
+  const monthlyPerShort =
+    ratio?.monthlyPercentPerShort !== undefined && ratio.monthlyPercentPerShort > 0
+      ? ratio.monthlyPercentPerShort
+      : hasShortWindow
+        ? DEFAULT_QUOTA_MONTHLY_PERCENT_PER_SHORT
+        : DEFAULT_QUOTA_MONTHLY_PERCENT_PER_WEEK;
+
+  return {
+    weekToShort: 100 / weeklyPerShort,
+    monthToShort: 100 / monthlyPerShort,
+    monthToWeek: hasShortWindow ? weeklyPerShort / monthlyPerShort : 100 / monthlyPerShort,
+  };
+}
+
+const APIGOTO_ROUTE_PROVIDER_PATTERN = /^apigoto(?:[-_][a-z0-9]+|\d+)?$/iu;
+const APIGOTO_ROLLING_WINDOW_PREFIX = "apigoto-rolling-";
+
+export interface ParsedApigotoCompositeModel {
+  readonly routeProvider: string;
+  readonly modelName: string;
+  readonly format: "json" | "slash";
+}
+
+/**
+ * Parses DeepSeek Harness composite model slugs (`["apigoto-1","deepseek-flash"]` or
+ * `apigoto-1/deepseek-flash`) when the route provider is an `apigoto*` key route.
+ */
+export function parseApigotoCompositeModel(slug: string): ParsedApigotoCompositeModel | null {
+  const trimmed = slug.trim();
+  if (trimmed.length === 0) return null;
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.length >= 2) {
+        const provider = typeof parsed[0] === "string" ? parsed[0].trim() : "";
+        const model = typeof parsed[1] === "string" ? parsed[1].trim() : "";
+        if (provider && model && APIGOTO_ROUTE_PROVIDER_PATTERN.test(provider)) {
+          return { routeProvider: provider, modelName: model, format: "json" };
+        }
+      }
+      return null;
+    } catch {
+      // Fall through to slash format.
+    }
+  }
+  const slash = trimmed.indexOf("/");
+  if (slash > 0 && slash < trimmed.length - 1) {
+    const provider = trimmed.slice(0, slash).trim();
+    const model = trimmed.slice(slash + 1).trim();
+    if (provider && model && APIGOTO_ROUTE_PROVIDER_PATTERN.test(provider)) {
+      return { routeProvider: provider, modelName: model, format: "slash" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Lists all sibling `apigoto*` model slugs advertised by `provider` for the same underlying model
+ * as `requestedModel`. Non-apigoto models return an empty list.
+ */
+export function findApigotoSiblingModelSlugs(
+  provider: Pick<ServerProvider, "models">,
+  requestedModel: string,
+): ReadonlyArray<string> {
+  const parsedRequested = parseApigotoCompositeModel(requestedModel);
+  if (parsedRequested === null) return [];
+  const seen = new Set<string>();
+  const siblings: Array<string> = [];
+  for (const candidate of provider.models) {
+    const parsedCandidate = parseApigotoCompositeModel(candidate.slug);
+    if (
+      parsedCandidate !== null &&
+      parsedCandidate.modelName === parsedRequested.modelName &&
+      !seen.has(candidate.slug)
+    ) {
+      seen.add(candidate.slug);
+      siblings.push(candidate.slug);
+    }
+  }
+  return siblings;
+}
+
+function apigotoRouteIdFromWindow(window: ServerProviderUsageWindow): string | null {
+  const id = window.id.trim().toLowerCase();
+  if (!id.startsWith(APIGOTO_ROLLING_WINDOW_PREFIX)) return null;
+  const routeId = id.slice(APIGOTO_ROLLING_WINDOW_PREFIX.length).trim();
+  return routeId.length > 0 ? routeId : null;
+}
+
+export interface ProviderQuotaRouteEvaluation {
+  readonly provider: ServerProvider;
+  /** 3 = healthy effective runway (> 10%), 2 = no cached usage data, 1 = critical low runway (<= 10%) or Factory Core fallback, 0 = exhausted */
+  readonly tier: 0 | 1 | 2 | 3;
+  /** Ranking score (0..100): 90% unified shortest-cycle runway + 10% normalized long-term health. */
+  readonly score: number;
+  /** Effective remaining runway (0..100) in shortest-cycle percentage units. */
+  readonly effectiveRunwayPercent: number;
+  readonly shortRemainingPercent: number | null;
+  readonly weeklyRemainingPercent: number | null;
+  readonly monthlyRemainingPercent: number | null;
+  /** Unit-normalized long-term remaining health (0..100). */
+  readonly longHealthPercent: number | null;
+  readonly earliestExhaustedResetMs: number | null;
+  readonly checkedAtMs: number | null;
+}
+
+export interface ProviderModelRouteEvaluation extends ProviderQuotaRouteEvaluation {
+  readonly model: string | undefined;
+}
+
+interface ApplicableQuotaWindowResult {
+  readonly windows: ReadonlyArray<EffectiveQuotaWindow>;
+  /** True when Factory Droid Standard is exhausted and only Core overage remains (capped to Tier 1). */
+  readonly isSecondaryOveragePool?: boolean;
+}
+
+interface EffectiveQuotaWindow {
+  readonly kind: ServerProviderUsageWindow["kind"];
+  readonly windowDurationMins: number | undefined;
+  readonly remainingPercent: number;
+  readonly activeResetMs: number | null;
+}
+
+function effectiveWindowAt(window: ServerProviderUsageWindow, nowMs: number): EffectiveQuotaWindow {
+  const resetsAtMs = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+  if (Number.isFinite(resetsAtMs) && resetsAtMs <= nowMs) {
+    return {
+      kind: window.kind,
+      windowDurationMins: window.windowDurationMins,
+      remainingPercent: 100,
+      activeResetMs: null,
+    };
+  }
+  return {
+    kind: window.kind,
+    windowDurationMins: window.windowDurationMins,
+    remainingPercent: Math.max(0, Math.min(100, 100 - window.usedPercent)),
+    activeResetMs: Number.isFinite(resetsAtMs) ? resetsAtMs : null,
+  };
+}
+
+function applicableQuotaWindowsForRouting(
+  provider: ServerProvider,
+  nowMs: number,
+  model?: string,
+): ApplicableQuotaWindowResult {
+  const limits = provider.usageLimits;
+  if (!limits || limits.unavailable?.reason === "unsupported" || limits.windows.length === 0) {
+    return { windows: [] };
+  }
+  const modelMatchingWindows = limits.windows.filter(
+    (window) =>
+      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
+      (model === undefined ||
+        window.providerIds === undefined ||
+        window.providerIds.includes(model.split("/")[0] ?? "")),
+  );
+  if (modelMatchingWindows.length === 0) {
+    return { windows: [] };
+  }
+
+  // DeepSeek Harness emits one rolling window per apigoto key (`apigoto-rolling-<routeId>`) on a
+  // single provider instance. Isolate the window belonging to the requested key so keys never mix.
+  if (model !== undefined) {
+    const parsedApigoto = parseApigotoCompositeModel(model);
+    if (parsedApigoto !== null) {
+      const hasApigotoWindows = modelMatchingWindows.some(
+        (window) => apigotoRouteIdFromWindow(window) !== null,
+      );
+      if (hasApigotoWindows) {
+        const targetRoute = parsedApigoto.routeProvider.toLowerCase();
+        const routeWindows = modelMatchingWindows.filter(
+          (window) => apigotoRouteIdFromWindow(window) === targetRoute,
+        );
+        return { windows: routeWindows.map((window) => effectiveWindowAt(window, nowMs)) };
+      }
+    }
+  }
+
+  // Factory Droid's Standard pool is primary; Core is overage fallback.
+  // An instance with exhausted Standard but available Core stays usable, but ranks below Standard-available instances.
+  if (limits.group?.id === "acpRegistry:factory-droid") {
+    const standardWindows = modelMatchingWindows.filter((window) =>
+      window.id.startsWith("standard-"),
+    );
+    const coreWindows = modelMatchingWindows.filter((window) => window.id.startsWith("core-"));
+    if (standardWindows.length > 0) {
+      const effStandard = standardWindows.map((window) => effectiveWindowAt(window, nowMs));
+      const standardExhausted = effStandard.some((window) => window.remainingPercent <= 0);
+      if (standardExhausted && coreWindows.length > 0) {
+        const effCore = coreWindows.map((window) => effectiveWindowAt(window, nowMs));
+        if (effCore.every((window) => window.remainingPercent > 0)) {
+          return { windows: effCore, isSecondaryOveragePool: true };
+        }
+      }
+      return { windows: effStandard };
+    }
+  }
+
+  const blockingWindows = modelMatchingWindows.filter((window) => window.blocksModel !== false);
+  const baseWindows = blockingWindows.length > 0 ? blockingWindows : modelMatchingWindows;
+
+  let filtered: ReadonlyArray<ServerProviderUsageWindow> = baseWindows;
+  switch (provider.driver) {
+    case "codex": {
+      const hasPlanWindows = baseWindows.some(
+        (window) => window.id === "primary" || window.id === "secondary",
+      );
+      filtered = baseWindows.filter((window) => window.id !== "individual" || !hasPlanWindows);
+      break;
+    }
+    case "opencode": {
+      filtered = baseWindows.filter(
+        (window) =>
+          !window.id.startsWith("go_") || (model !== undefined && model.startsWith("opencode-go/")),
+      );
+      break;
+    }
+    case "cursor": {
+      const auto = baseWindows.find((window) => window.id === "autoPercentUsed");
+      const api = baseWindows.find((window) => window.id === "apiPercentUsed");
+      if (auto && api) {
+        if (model !== undefined && /^(auto|default|grok|composer)/.test(model)) {
+          const effAuto = effectiveWindowAt(auto, nowMs);
+          const effApi = effectiveWindowAt(api, nowMs);
+          const remaining = Math.max(effAuto.remainingPercent, effApi.remainingPercent);
+          const resetCandidates = [effAuto.activeResetMs, effApi.activeResetMs].filter(
+            (ms): ms is number => ms !== null,
+          );
+          return {
+            windows: [
+              {
+                kind: effAuto.kind,
+                windowDurationMins: effAuto.windowDurationMins ?? effApi.windowDurationMins,
+                remainingPercent: remaining,
+                activeResetMs:
+                  remaining <= 0 && resetCandidates.length > 0
+                    ? Math.min(...resetCandidates)
+                    : null,
+              },
+            ],
+          };
+        }
+        if (model !== undefined) {
+          filtered = [api];
+          break;
+        }
+        filtered = baseWindows.filter((window) => window.id !== "totalPercentUsed");
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  return { windows: filtered.map((window) => effectiveWindowAt(window, nowMs)) };
+}
+
+function minOrNull(values: ReadonlyArray<number>): number | null {
+  return values.length > 0 ? Math.min(...values) : null;
+}
+
+function computeEffectiveRunway(input: {
+  readonly shortRemainingPercent: number | null;
+  readonly weeklyRemainingPercent: number | null;
+  readonly monthlyRemainingPercent: number | null;
+  readonly multipliers: ResolvedCycleMultipliers;
+}): number {
+  const { shortRemainingPercent, weeklyRemainingPercent, monthlyRemainingPercent, multipliers } =
+    input;
+  if (shortRemainingPercent !== null) {
+    const weekInShort =
+      weeklyRemainingPercent !== null
+        ? weeklyRemainingPercent * multipliers.weekToShort
+        : Number.POSITIVE_INFINITY;
+    const monthInShort =
+      monthlyRemainingPercent !== null
+        ? monthlyRemainingPercent * multipliers.monthToShort
+        : Number.POSITIVE_INFINITY;
+    return Math.min(shortRemainingPercent, weekInShort, monthInShort);
+  }
+  if (weeklyRemainingPercent !== null) {
+    const monthInWeek =
+      monthlyRemainingPercent !== null
+        ? monthlyRemainingPercent * multipliers.monthToWeek
+        : Number.POSITIVE_INFINITY;
+    return Math.min(weeklyRemainingPercent, monthInWeek);
+  }
+  return monthlyRemainingPercent ?? 100;
+}
+
+function computeNormalizedLongHealth(input: {
+  readonly weeklyRemainingPercent: number | null;
+  readonly monthlyRemainingPercent: number | null;
+  readonly monthToWeek: number;
+}): number | null {
+  const { weeklyRemainingPercent, monthlyRemainingPercent, monthToWeek } = input;
+  if (weeklyRemainingPercent !== null && monthlyRemainingPercent !== null) {
+    return Math.min(100, weeklyRemainingPercent, monthlyRemainingPercent * monthToWeek);
+  }
+  if (weeklyRemainingPercent !== null) {
+    return weeklyRemainingPercent;
+  }
+  if (monthlyRemainingPercent !== null) {
+    return monthlyRemainingPercent;
+  }
+  return null;
+}
+
+export function evaluateProviderQuotaForRouting(
+  provider: ServerProvider,
+  nowMs: number,
+  model?: string,
+  ratiosByPoolId?: Readonly<Record<string, ProviderQuotaCycleRatio>>,
+): ProviderQuotaRouteEvaluation {
+  const checkedAtRaw = provider.usageLimits?.checkedAt
+    ? Date.parse(provider.usageLimits.checkedAt)
+    : Number.NaN;
+  const checkedAtMs = Number.isFinite(checkedAtRaw) ? checkedAtRaw : null;
+  const { windows, isSecondaryOveragePool } = applicableQuotaWindowsForRouting(
+    provider,
+    nowMs,
+    model,
+  );
+  if (windows.length === 0) {
+    return {
+      provider,
+      tier: 2,
+      score: 0,
+      effectiveRunwayPercent: 0,
+      shortRemainingPercent: null,
+      weeklyRemainingPercent: null,
+      monthlyRemainingPercent: null,
+      longHealthPercent: null,
+      earliestExhaustedResetMs: null,
+      checkedAtMs,
+    };
+  }
+
+  const shortValues: Array<number> = [];
+  const weeklyValues: Array<number> = [];
+  const monthlyValues: Array<number> = [];
+  const exhaustedResetCandidates: Array<number> = [];
+  let exhausted = false;
+
+  for (const window of windows) {
+    if (window.remainingPercent <= 0) {
+      exhausted = true;
+      if (window.activeResetMs !== null) {
+        exhaustedResetCandidates.push(window.activeResetMs);
+      }
+    }
+    const isShortOther =
+      window.kind === "other" &&
+      window.windowDurationMins !== undefined &&
+      window.windowDurationMins < DAY_MINS;
+    if (window.kind === "session" || isShortOther) {
+      shortValues.push(window.remainingPercent);
+    } else if (window.kind === "weekly") {
+      weeklyValues.push(window.remainingPercent);
+    } else {
+      monthlyValues.push(window.remainingPercent);
+    }
+  }
+
+  const shortRemainingPercent = minOrNull(shortValues);
+  const weeklyRemainingPercent = minOrNull(weeklyValues);
+  const monthlyRemainingPercent = minOrNull(monthlyValues);
+  const poolId = limitsGroupKey(provider);
+  const multipliers = resolveQuotaCycleMultipliers(
+    ratiosByPoolId?.[poolId],
+    shortRemainingPercent !== null,
+  );
+  const longHealthPercent = computeNormalizedLongHealth({
+    weeklyRemainingPercent,
+    monthlyRemainingPercent,
+    monthToWeek: multipliers.monthToWeek,
+  });
+
+  if (exhausted) {
+    return {
+      provider,
+      tier: 0,
+      score: 0,
+      effectiveRunwayPercent: 0,
+      shortRemainingPercent,
+      weeklyRemainingPercent,
+      monthlyRemainingPercent,
+      longHealthPercent,
+      earliestExhaustedResetMs: minOrNull(exhaustedResetCandidates),
+      checkedAtMs,
+    };
+  }
+
+  const effectiveRunwayPercent = computeEffectiveRunway({
+    shortRemainingPercent,
+    weeklyRemainingPercent,
+    monthlyRemainingPercent,
+    multipliers,
+  });
+  const baseScore =
+    QUOTA_RUNWAY_WEIGHT * effectiveRunwayPercent +
+    QUOTA_LONG_HEALTH_WEIGHT * (longHealthPercent ?? effectiveRunwayPercent);
+
+  if (isSecondaryOveragePool) {
+    // Primary Standard pool is exhausted; Core overage keeps the instance usable at Tier 1 (below Standard-available Tier 3).
+    return {
+      provider,
+      tier: 1,
+      score: Math.max(0.1, baseScore * 0.1),
+      effectiveRunwayPercent,
+      shortRemainingPercent,
+      weeklyRemainingPercent,
+      monthlyRemainingPercent,
+      longHealthPercent,
+      earliestExhaustedResetMs: null,
+      checkedAtMs,
+    };
+  }
+
+  const tier: 1 | 3 = effectiveRunwayPercent <= QUOTA_HEALTHY_RUNWAY_MIN_PERCENT ? 1 : 3;
+
+  return {
+    provider,
+    tier,
+    score: baseScore,
+    effectiveRunwayPercent,
+    shortRemainingPercent,
+    weeklyRemainingPercent,
+    monthlyRemainingPercent,
+    longHealthPercent,
+    earliestExhaustedResetMs: null,
+    checkedAtMs,
+  };
+}
+
+function compareQuotaRouteEvaluations(
+  left: {
+    readonly index: number;
+    readonly isRequestedModel?: boolean;
+    readonly evaluation: ProviderQuotaRouteEvaluation;
+  },
+  right: {
+    readonly index: number;
+    readonly isRequestedModel?: boolean;
+    readonly evaluation: ProviderQuotaRouteEvaluation;
+  },
+): number {
+  const a = left.evaluation;
+  const b = right.evaluation;
+  if (a.tier !== b.tier) {
+    return b.tier - a.tier;
+  }
+  if (a.tier === 0) {
+    const aReset = a.earliestExhaustedResetMs ?? Number.POSITIVE_INFINITY;
+    const bReset = b.earliestExhaustedResetMs ?? Number.POSITIVE_INFINITY;
+    if (aReset !== bReset) return aReset - bReset;
+    const prefDiff =
+      Number(right.isRequestedModel ?? false) - Number(left.isRequestedModel ?? false);
+    if (prefDiff !== 0) return prefDiff;
+    return left.index - right.index;
+  }
+  if (a.tier === 2) {
+    const prefDiff =
+      Number(right.isRequestedModel ?? false) - Number(left.isRequestedModel ?? false);
+    if (prefDiff !== 0) return prefDiff;
+    return left.index - right.index;
+  }
+  if (b.score !== a.score) {
+    return b.score - a.score;
+  }
+  if (b.effectiveRunwayPercent !== a.effectiveRunwayPercent) {
+    return b.effectiveRunwayPercent - a.effectiveRunwayPercent;
+  }
+  const aLong = a.longHealthPercent ?? 100;
+  const bLong = b.longHealthPercent ?? 100;
+  if (bLong !== aLong) {
+    return bLong - aLong;
+  }
+  const aChecked = a.checkedAtMs ?? Number.NEGATIVE_INFINITY;
+  const bChecked = b.checkedAtMs ?? Number.NEGATIVE_INFINITY;
+  if (bChecked !== aChecked) {
+    return bChecked - aChecked;
+  }
+  const prefDiff = Number(right.isRequestedModel ?? false) - Number(left.isRequestedModel ?? false);
+  if (prefDiff !== 0) return prefDiff;
+  return left.index - right.index;
+}
+
+export function rankProvidersByCachedQuota(input: {
+  readonly candidates: ReadonlyArray<ServerProvider>;
+  readonly nowMs: number;
+  readonly model?: string | undefined;
+  readonly ratiosByPoolId?: Readonly<Record<string, ProviderQuotaCycleRatio>> | undefined;
+}): ReadonlyArray<ProviderQuotaRouteEvaluation> {
+  return input.candidates
+    .map((provider, index) => ({
+      index,
+      evaluation: evaluateProviderQuotaForRouting(
+        provider,
+        input.nowMs,
+        input.model,
+        input.ratiosByPoolId,
+      ),
+    }))
+    .sort(compareQuotaRouteEvaluations)
+    .map((item) => item.evaluation);
+}
+
+/**
+ * Ranks `(provider, model)` routes by cached quota, expanding sibling `apigoto*` key routes
+ * (e.g. DeepSeek Harness `["apigoto-1","deepseek-flash"]` and `["apigoto-2","deepseek-flash"]`)
+ * even within a single provider instance.
+ */
+export function rankProviderModelRoutesByCachedQuota(input: {
+  readonly candidates: ReadonlyArray<ServerProvider>;
+  readonly nowMs: number;
+  readonly model?: string | undefined;
+  readonly ratiosByPoolId?: Readonly<Record<string, ProviderQuotaCycleRatio>> | undefined;
+}): ReadonlyArray<ProviderModelRouteEvaluation> {
+  const expanded: Array<{
+    readonly index: number;
+    readonly isRequestedModel: boolean;
+    readonly evaluation: ProviderModelRouteEvaluation;
+  }> = [];
+  let index = 0;
+  for (const provider of input.candidates) {
+    const siblings =
+      input.model !== undefined ? findApigotoSiblingModelSlugs(provider, input.model) : [];
+    const candidateModels: ReadonlyArray<string | undefined> =
+      siblings.length > 0 ? siblings : [input.model];
+    for (const candidateModel of candidateModels) {
+      const base = evaluateProviderQuotaForRouting(
+        provider,
+        input.nowMs,
+        candidateModel,
+        input.ratiosByPoolId,
+      );
+      expanded.push({
+        index,
+        isRequestedModel: input.model !== undefined && candidateModel === input.model,
+        evaluation: {
+          ...base,
+          model: candidateModel,
+        },
+      });
+      index += 1;
+    }
+  }
+  return expanded.sort(compareQuotaRouteEvaluations).map((item) => item.evaluation);
 }

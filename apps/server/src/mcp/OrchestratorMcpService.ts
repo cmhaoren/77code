@@ -126,7 +126,17 @@ import {
   compileSubagentNormCardPrefix,
   compileTeamOrchestrationInstructions,
   inferTeamOrchestrationStageFromRole,
+  isAntigravityProviderInstance,
+  isTeamOrchestrationProviderModelSelection,
+  resolveAcpRegistryProviderGroup,
+  stripAntigravityTeamOrchestrationBindings,
+  upgradeLegacyTeamOrchestrationBindings,
+  usesProviderPoolRoutingForDriver,
 } from "@t3tools/shared/teamOrchestration";
+import {
+  findApigotoSiblingModelSlugs,
+  rankProviderModelRoutesByCachedQuota,
+} from "@t3tools/shared/usageLimits";
 import { loadEffectiveTeamNormCardsOptional } from "../orchestration-v2/teamNormCardStore.ts";
 import {
   clientModeCeiling,
@@ -1676,19 +1686,40 @@ const make = Effect.gen(function* () {
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
+    const requestedProviderGroup = input.target?.providerGroup;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
     let instanceId = requestedInstanceId;
+    let routedModel: string | undefined;
 
     if (instanceId === undefined && requestedDriver !== undefined) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const groupForProvider = (candidate: ServerProvider): string | null => {
+        if (candidate.driver !== "acpRegistry") return null;
+        const rawConfig = settings?.providerInstances?.[candidate.instanceId]?.config as
+          | { readonly agentId?: unknown; readonly commandPath?: unknown }
+          | undefined;
+        return resolveAcpRegistryProviderGroup({
+          acpRegistryAgentId: typeof rawConfig?.agentId === "string" ? rawConfig.agentId : null,
+          commandPath: typeof rawConfig?.commandPath === "string" ? rawConfig.commandPath : null,
+          usageLimitsGroupId: candidate.usageLimits?.group?.id,
+          displayName: candidate.displayName,
+        });
+      };
       const candidates = input.providers.filter(
         (provider) =>
           provider.driver === requestedDriver &&
-          orchestrationCapableInstanceIds.has(provider.instanceId),
+          orchestrationCapableInstanceIds.has(provider.instanceId) &&
+          (requestedProviderGroup === undefined ||
+            groupForProvider(provider) === requestedProviderGroup),
       );
       if (candidates.length === 0) {
         return yield* failure(
           "provider_unavailable",
-          `No V2 provider adapter is registered for driver ${requestedDriver}.`,
+          requestedProviderGroup !== undefined
+            ? `No V2 provider adapter is registered for driver ${requestedDriver} in group ${requestedProviderGroup}.`
+            : `No V2 provider adapter is registered for driver ${requestedDriver}.`,
         );
       }
       const healthyCandidates = candidates.filter(
@@ -1701,6 +1732,7 @@ const make = Effect.gen(function* () {
         ...(inheritedCandidate === undefined ? [] : [inheritedCandidate]),
         ...healthyCandidates.filter((candidate) => candidate !== inheritedCandidate),
       ];
+      const enabledCandidates: Array<ServerProvider> = [];
       for (const candidate of orderedCandidates) {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
@@ -1709,17 +1741,72 @@ const make = Effect.gen(function* () {
             instanceId: candidate.instanceId,
           }));
         if (enabledForProject) {
-          instanceId = candidate.instanceId;
-          break;
+          enabledCandidates.push(candidate);
         }
       }
-      if (instanceId === undefined) {
+      if (enabledCandidates.length === 0) {
         return yield* failure(
           "provider_unavailable",
           healthyCandidates.length === 0
             ? `No available V2 provider instance for driver ${requestedDriver}.`
             : `No instance of driver ${requestedDriver} is enabled for this project.`,
         );
+      }
+
+      const requestedModelForRouting = input.target?.model;
+      const modelEligibleCandidates =
+        requestedModelForRouting === undefined
+          ? enabledCandidates
+          : enabledCandidates.filter(
+              (candidate) =>
+                candidate.models.length === 0 ||
+                advertisedModel(candidate, requestedModelForRouting) !== undefined ||
+                antigravitySuffixedModel(candidate, requestedModelForRouting) !== undefined ||
+                findApigotoSiblingModelSlugs(candidate, requestedModelForRouting).length > 0,
+            );
+      const routingPool =
+        modelEligibleCandidates.length > 0 ? modelEligibleCandidates : enabledCandidates;
+
+      const allowsQuotaPoolRouting =
+        usesProviderPoolRoutingForDriver(requestedDriver) ||
+        (requestedDriver === "acpRegistry" && requestedProviderGroup !== undefined);
+
+      if (allowsQuotaPoolRouting) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const ranked = rankProviderModelRoutesByCachedQuota({
+          candidates: routingPool,
+          nowMs,
+          model: requestedModelForRouting,
+          ratiosByPoolId: settings?.providerQuotaRoutingRatios,
+        });
+        const winner = ranked[0]!;
+        instanceId = winner.provider.instanceId;
+        routedModel = winner.model;
+        if (ranked.length > 1) {
+          yield* Effect.logInfo("Routed delegated task by cached provider quota", {
+            driverKind: requestedDriver,
+            ...(requestedProviderGroup === undefined
+              ? {}
+              : { providerGroup: requestedProviderGroup }),
+            requestedModel: requestedModelForRouting ?? null,
+            selectedInstanceId: winner.provider.instanceId,
+            selectedModel: winner.model ?? null,
+            selectedTier: winner.tier,
+            selectedScore: Math.round(winner.score * 10) / 10,
+            candidates: ranked.map((entry) => ({
+              instanceId: entry.provider.instanceId,
+              model: entry.model ?? null,
+              tier: entry.tier,
+              score: Math.round(entry.score * 10) / 10,
+              runway: Math.round(entry.effectiveRunwayPercent * 10) / 10,
+              shortRem: entry.shortRemainingPercent,
+              weekRem: entry.weeklyRemainingPercent,
+              monthRem: entry.monthlyRemainingPercent,
+            })),
+          });
+        }
+      } else {
+        instanceId = routingPool[0]!.instanceId;
       }
     }
     instanceId ??= input.parent.thread.modelSelection.instanceId;
@@ -1754,6 +1841,7 @@ const make = Effect.gen(function* () {
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
     const model =
       antigravityTarget?.model ??
+      routedModel ??
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
         ? inheritedSelection.model
@@ -2753,12 +2841,47 @@ const make = Effect.gen(function* () {
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
       const inherited = parent?.thread.modelSelection;
-      const activeTeamOrchestration =
+      const driverByInstanceId = new Map<string, string>(
+        providers.map((provider) => [provider.instanceId, provider.driver]),
+      );
+      const providerGroupByInstanceId = new Map<string, string>();
+      for (const provider of providers) {
+        if (provider.driver !== "acpRegistry") continue;
+        const rawConfig = settings.providerInstances?.[provider.instanceId]?.config as
+          | { readonly agentId?: unknown; readonly commandPath?: unknown }
+          | undefined;
+        const group = resolveAcpRegistryProviderGroup({
+          acpRegistryAgentId: typeof rawConfig?.agentId === "string" ? rawConfig.agentId : null,
+          commandPath: typeof rawConfig?.commandPath === "string" ? rawConfig.commandPath : null,
+          usageLimitsGroupId: provider.usageLimits?.group?.id,
+          displayName: provider.displayName,
+        });
+        if (group !== null) {
+          providerGroupByInstanceId.set(provider.instanceId, group);
+        }
+      }
+      const callerIsAntigravity =
+        inherited !== undefined &&
+        isAntigravityProviderInstance(inherited.instanceId, driverByInstanceId);
+      const rawTeamOrchestration =
         parent !== undefined &&
-        parent.thread.lineage.parentThreadId === null &&
+        parent.thread.lineage?.parentThreadId === null &&
         parent.thread.teamOrchestration?.enabled === true
           ? parent.thread.teamOrchestration
           : null;
+      const strippedTeamOrchestration =
+        rawTeamOrchestration === null || callerIsAntigravity
+          ? rawTeamOrchestration
+          : stripAntigravityTeamOrchestrationBindings(rawTeamOrchestration, driverByInstanceId)
+              .config;
+      const activeTeamOrchestration =
+        strippedTeamOrchestration === null
+          ? null
+          : upgradeLegacyTeamOrchestrationBindings(
+              strippedTeamOrchestration,
+              driverByInstanceId,
+              providerGroupByInstanceId,
+            );
       const pinnedTeamModels = collectTeamOrchestrationModelSelections(activeTeamOrchestration);
       let activeTeamOrchestrationResult:
         | {
@@ -2824,9 +2947,14 @@ const make = Effect.gen(function* () {
             isPinned: (model) =>
               model.isCustom ||
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              pinnedTeamModels.some(
-                (selection) =>
-                  selection.instanceId === provider.instanceId && selection.model === model.slug,
+              pinnedTeamModels.some((selection) =>
+                isTeamOrchestrationProviderModelSelection(selection)
+                  ? selection.driverKind === provider.driver &&
+                    (selection.providerGroup === undefined ||
+                      providerGroupByInstanceId.get(provider.instanceId) ===
+                        selection.providerGroup) &&
+                    selection.model === model.slug
+                  : selection.instanceId === provider.instanceId && selection.model === model.slug,
               ) ||
               (settings.favorites ?? []).some(
                 (favorite) =>

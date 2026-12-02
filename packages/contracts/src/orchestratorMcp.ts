@@ -103,12 +103,20 @@ export type OrchestratorMcpTargetOptions = typeof OrchestratorMcpTargetOptions.T
 export const OrchestratorMcpTarget = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
-      description: "Provider instance id from `orchestrator_capabilities`.",
+      description:
+        "Specific provider instance id from `orchestrator_capabilities` (required when pinning an Antigravity instance).",
     }),
   ),
   driverKind: Schema.optional(
     ProviderDriverKind.annotate({
-      description: "Prefer `providerInstanceId`.",
+      description:
+        "Provider driver kind (e.g. 'codex', 'claudeAgent', 'acpRegistry'). For non-Antigravity providers, pass `driverKind` without `providerInstanceId` to route by cached quota.",
+    }),
+  ),
+  providerGroup: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "Optional ACP Registry agent pool key (e.g. 'acp:factory-droid', 'acp:deepseek-harness') when routing `driverKind: 'acpRegistry'` by cached quota.",
     }),
   ),
   model: Schema.optional(TrimmedNonEmptyString),

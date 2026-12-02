@@ -4,6 +4,9 @@ import {
   compileTeamOrchestrationDeactivatedNotice,
   compileTeamOrchestrationInstructions,
   computeTeamOrchestrationFingerprint,
+  resolveAcpRegistryProviderGroup,
+  stripAntigravityTeamOrchestrationBindings,
+  upgradeLegacyTeamOrchestrationBindings,
 } from "@t3tools/shared/teamOrchestration";
 import { loadEffectiveTeamNormCards } from "./teamNormCardStore.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -2141,29 +2144,73 @@ export const layer: Layer.Layer<
                 Effect.provideService(Path.Path, path),
                 Effect.orElseSucceed(() => []),
               );
-              const providerLabelByInstanceId = yield* serverSettings.getSettings.pipe(
-                Effect.map((settings) => {
-                  const labels = new Map<string, string>();
-                  for (const [instanceId, instanceConfig] of Object.entries(
-                    settings.providerInstances,
-                  )) {
-                    const candidate =
-                      (
-                        instanceConfig as {
-                          readonly displayName?: unknown;
-                          readonly name?: unknown;
+              const { providerLabelByInstanceId, driverByInstanceId, providerGroupByInstanceId } =
+                yield* serverSettings.getSettings.pipe(
+                  Effect.map((settings) => {
+                    const labels = new Map<string, string>();
+                    const drivers = new Map<string, string>();
+                    const groups = new Map<string, string>();
+                    for (const [instanceId, instanceConfig] of Object.entries(
+                      settings.providerInstances,
+                    )) {
+                      const record = instanceConfig as {
+                        readonly displayName?: unknown;
+                        readonly name?: unknown;
+                        readonly driver?: unknown;
+                        readonly config?: {
+                          readonly agentId?: unknown;
+                          readonly commandPath?: unknown;
+                        };
+                      };
+                      const candidate = record.displayName ?? record.name;
+                      if (typeof candidate === "string" && candidate.trim().length > 0) {
+                        labels.set(instanceId, candidate.trim());
+                      }
+                      if (typeof record.driver === "string" && record.driver.trim().length > 0) {
+                        const driver = record.driver.trim();
+                        drivers.set(instanceId, driver);
+                        if (driver === "acpRegistry") {
+                          const group = resolveAcpRegistryProviderGroup({
+                            acpRegistryAgentId:
+                              typeof record.config?.agentId === "string"
+                                ? record.config.agentId
+                                : null,
+                            commandPath:
+                              typeof record.config?.commandPath === "string"
+                                ? record.config.commandPath
+                                : null,
+                            displayName: typeof candidate === "string" ? candidate : null,
+                          });
+                          if (group !== null) {
+                            groups.set(instanceId, group);
+                          }
                         }
-                      ).displayName ?? (instanceConfig as { readonly name?: unknown }).name;
-                    if (typeof candidate === "string" && candidate.trim().length > 0) {
-                      labels.set(instanceId, candidate.trim());
+                      }
                     }
-                  }
-                  return labels;
-                }),
-                Effect.orElseSucceed(() => new Map<string, string>()),
+                    return {
+                      providerLabelByInstanceId: labels,
+                      driverByInstanceId: drivers,
+                      providerGroupByInstanceId: groups,
+                    };
+                  }),
+                  Effect.orElseSucceed(() => ({
+                    providerLabelByInstanceId: new Map<string, string>(),
+                    driverByInstanceId: new Map<string, string>(),
+                    providerGroupByInstanceId: new Map<string, string>(),
+                  })),
+                );
+              const sanitizedTeamConfig =
+                session.driver === "antigravity"
+                  ? teamConfig
+                  : stripAntigravityTeamOrchestrationBindings(teamConfig, driverByInstanceId)
+                      .config;
+              const effectiveTeamConfig = upgradeLegacyTeamOrchestrationBindings(
+                sanitizedTeamConfig,
+                driverByInstanceId,
+                providerGroupByInstanceId,
               );
               const compiled = compileTeamOrchestrationInstructions({
-                config: teamConfig,
+                config: effectiveTeamConfig,
                 cards,
                 providerLabelByInstanceId,
               });

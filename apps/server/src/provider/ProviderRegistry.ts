@@ -339,6 +339,34 @@ const retainsReadyCatalog = (
     (previousProvider.modelsRetained === true &&
       previousProvider.checkedAt === nextProvider.checkedAt));
 
+/** Retain the last cached usage snapshot when a non-Antigravity check omits usageLimits for the same account. */
+const shouldRetainPreviousUsageLimits = (
+  previousProvider: ServerProvider,
+  nextProvider: ServerProvider,
+): boolean => {
+  if (
+    nextProvider.usageLimits !== undefined ||
+    previousProvider.usageLimits === undefined ||
+    nextProvider.driver === ProviderDriverKind.make("antigravity") ||
+    !nextProvider.enabled ||
+    !nextProvider.installed ||
+    nextProvider.auth.status === "unauthenticated"
+  ) {
+    return false;
+  }
+  const sameOptionalField = (left: string | undefined, right: string | undefined): boolean =>
+    left === undefined || right === undefined || left === right;
+  return (
+    sameOptionalField(
+      previousProvider.auth.email?.trim().toLowerCase(),
+      nextProvider.auth.email?.trim().toLowerCase(),
+    ) &&
+    sameOptionalField(previousProvider.auth.profileId, nextProvider.auth.profileId) &&
+    sameOptionalField(previousProvider.auth.workspaceId, nextProvider.auth.workspaceId) &&
+    sameOptionalField(previousProvider.auth.endpoint, nextProvider.auth.endpoint)
+  );
+};
+
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
@@ -386,6 +414,9 @@ export const mergeProviderSnapshot = (
     ...(nextProvider.workspaceRescannedAt === undefined &&
     previousProvider.workspaceRescannedAt !== undefined
       ? { workspaceRescannedAt: previousProvider.workspaceRescannedAt }
+      : {}),
+    ...(shouldRetainPreviousUsageLimits(previousProvider, nextProvider)
+      ? { usageLimits: previousProvider.usageLimits }
       : {}),
     ...(shouldRetainMissingOpenCodeMetadata(nextProvider)
       ? {

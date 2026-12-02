@@ -24,12 +24,20 @@ import {
   compileTeamOrchestrationInstructions,
   createDefaultTeamNormCards,
   createDefaultTeamOrchestrationConfig,
+  findAntigravityTeamOrchestrationBindings,
   getBuiltInTeamOrchestrationPresets,
+  isAntigravityProviderInstance,
+  isTeamOrchestrationProviderModelSelection,
   normalizeTeamOrchestrationConfig,
+  resolveAcpRegistryProviderGroup,
+  stripAntigravityTeamOrchestrationBindings,
   TEAM_REVIEW_ANGLE_META,
+  toTeamOrchestrationModelSelection,
+  upgradeLegacyTeamOrchestrationBindings,
 } from "@t3tools/shared/teamOrchestration";
 import { T, useGT } from "gt-react";
 import {
+  AlertTriangleIcon,
   BookmarkPlusIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -39,6 +47,7 @@ import {
   PlusIcon,
   RotateCcwIcon,
   SaveIcon,
+  ShieldAlertIcon,
   StarIcon,
   Trash2Icon,
   UsersIcon,
@@ -131,14 +140,12 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
     onOpenChange,
     environmentId,
     projectId,
-    workspaceCwd,
     isExistingThread,
     value,
     fallbackSelection,
     instanceEntries,
     modelOptionsByInstance,
     getModelDisabledReason,
-    onOpenProviderSetup,
     onApply,
     onInsertRetroPrompt,
   } = props;
@@ -167,8 +174,26 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
   const allPresets: ReadonlyArray<TeamOrchestrationPreset> = [...builtInPresets, ...customPresets];
   const defaultPresetId = serverSettings.defaultTeamOrchestrationPresetId;
 
-  const initialConfig = normalizeTeamOrchestrationConfig(
-    value ?? createDefaultTeamOrchestrationConfig(),
+  const driverByInstanceId = new Map<string, string>(
+    instanceEntries.map((entry) => [entry.instanceId, entry.driverKind]),
+  );
+  const providerGroupByInstanceId = new Map<string, string>();
+  for (const entry of instanceEntries) {
+    if (entry.driverKind !== "acpRegistry") continue;
+    const group = resolveAcpRegistryProviderGroup({
+      acpRegistryAgentId: entry.acpRegistryAgentId,
+      usageLimitsGroupId: entry.snapshot.usageLimits?.group?.id,
+      displayName: entry.displayName,
+    });
+    if (group !== null) {
+      providerGroupByInstanceId.set(entry.instanceId, group);
+    }
+  }
+
+  const initialConfig = upgradeLegacyTeamOrchestrationBindings(
+    normalizeTeamOrchestrationConfig(value ?? createDefaultTeamOrchestrationConfig()),
+    driverByInstanceId,
+    providerGroupByInstanceId,
   );
   const [activeTab, setActiveTab] = useState<"session" | "cards">("session");
   const [draft, setDraft] = useState<TeamOrchestrationConfig>(initialConfig);
@@ -226,9 +251,35 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
   const providerLabelByInstanceId = new Map<string, string>(
     instanceEntries.map((entry) => [entry.instanceId, entry.displayName]),
   );
+  const isPrimaryAntigravity =
+    fallbackSelection !== null &&
+    isAntigravityProviderInstance(fallbackSelection.instanceId, driverByInstanceId);
+  const hasAntigravityProvider = instanceEntries.some(
+    (entry) => entry.driverKind === "antigravity",
+  );
+  const antigravityRestrictionReason = gt(
+    "主模型不是 Antigravity 时，编排器不允许调用 Antigravity 模型",
+  );
+  const getOrchestrationModelDisabledReason = (
+    instanceId: ProviderInstanceId,
+    model: string,
+  ): string | null => {
+    const existing = getModelDisabledReason?.(instanceId, model) ?? null;
+    if (existing) return existing;
+    if (!isPrimaryAntigravity && isAntigravityProviderInstance(instanceId, driverByInstanceId)) {
+      return antigravityRestrictionReason;
+    }
+    return null;
+  };
+  const blockedAntigravitySlots = isPrimaryAntigravity
+    ? []
+    : findAntigravityTeamOrchestrationBindings(draft, driverByInstanceId);
+  const previewConfig = isPrimaryAntigravity
+    ? draft
+    : stripAntigravityTeamOrchestrationBindings(draft, driverByInstanceId).config;
 
   const compiledPreview = compileTeamOrchestrationInstructions({
-    config: draft,
+    config: previewConfig,
     cards,
     providerLabelByInstanceId,
   });
@@ -238,8 +289,19 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
   const isPresetModified =
     activePreset !== null &&
     JSON.stringify(
-      normalizeTeamOrchestrationConfig({ ...activePreset.config, enabled: draft.enabled }),
-    ) !== JSON.stringify(normalizeTeamOrchestrationConfig(draft));
+      upgradeLegacyTeamOrchestrationBindings(
+        normalizeTeamOrchestrationConfig({ ...activePreset.config, enabled: draft.enabled }),
+        driverByInstanceId,
+        providerGroupByInstanceId,
+      ),
+    ) !==
+      JSON.stringify(
+        upgradeLegacyTeamOrchestrationBindings(
+          normalizeTeamOrchestrationConfig(draft),
+          driverByInstanceId,
+          providerGroupByInstanceId,
+        ),
+      );
 
   const categoryLabel = (key: TeamNormCardCategory): string => {
     switch (key) {
@@ -265,13 +327,34 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
     }
     const found = allPresets.find((preset) => preset.id === presetId);
     if (!found) return;
-    setDraft(
+    const normalized = upgradeLegacyTeamOrchestrationBindings(
       normalizeTeamOrchestrationConfig({
         ...found.config,
         enabled: true,
         presetId: found.id,
       }),
+      driverByInstanceId,
+      providerGroupByInstanceId,
     );
+    if (!isPrimaryAntigravity) {
+      const { config: sanitized, removedSlots } = stripAntigravityTeamOrchestrationBindings(
+        normalized,
+        driverByInstanceId,
+      );
+      setDraft(sanitized);
+      if (removedSlots.length > 0) {
+        toastManager.add({
+          type: "warning",
+          title: antigravityRestrictionReason,
+          description: gt("已自动移除预设中的 {count} 处 Antigravity 绑定（{slots}）。", {
+            count: removedSlots.length,
+            slots: removedSlots.join("、"),
+          }),
+        });
+      }
+      return;
+    }
+    setDraft(normalized);
   };
 
   const handleSavePresetAs = async () => {
@@ -448,6 +531,16 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
   };
 
   const handleCommitSession = async () => {
+    if (draft.enabled && blockedAntigravitySlots.length > 0) {
+      toastManager.add({
+        type: "warning",
+        title: antigravityRestrictionReason,
+        description: gt("请先移除已绑定的 {slots} 后再应用。", {
+          slots: blockedAntigravitySlots.join("、"),
+        }),
+      });
+      return;
+    }
     setApplying(true);
     try {
       const normalized = normalizeTeamOrchestrationConfig(draft);
@@ -512,7 +605,9 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
   // Build stable keys for panelModels even if two slots temporarily pick the same model.
   const panelOccurrenceCount = new Map<string, number>();
   const keyedPanelModels = draft.planner.panelModels.map((selection) => {
-    const baseKey = `${selection.instanceId}:${selection.model}`;
+    const baseKey = isTeamOrchestrationProviderModelSelection(selection)
+      ? `provider:${selection.driverKind}:${selection.providerGroup ?? ""}:${selection.model}`
+      : `instance:${selection.instanceId}:${selection.model}`;
     const seen = (panelOccurrenceCount.get(baseKey) ?? 0) + 1;
     panelOccurrenceCount.set(baseKey, seen);
     return { key: `${baseKey}#${seen}`, selection };
@@ -723,6 +818,45 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
               </div>
             </div>
 
+            {/* Antigravity cross-provider compliance guard notice */}
+            {blockedAntigravitySlots.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/50 bg-warning-surface/60 px-3 py-2 text-xs text-warning-foreground">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+                  <span>
+                    {gt(
+                      "当前主模型不是 Antigravity，不允许调用 Antigravity 模型。请先移除：{slots}",
+                      { slots: blockedAntigravitySlots.join("、") },
+                    )}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    const { config: sanitized } = stripAntigravityTeamOrchestrationBindings(
+                      draft,
+                      driverByInstanceId,
+                    );
+                    setDraft(sanitized);
+                  }}
+                >
+                  <T>一键移除</T>
+                </Button>
+              </div>
+            ) : !isPrimaryAntigravity && hasAntigravityProvider ? (
+              <div className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/30 px-3 py-1.5 text-2xs text-muted-foreground">
+                <ShieldAlertIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span>
+                  <T>
+                    限制说明：当前主模型非 Antigravity，各环节禁止选择 Antigravity 模型；主模型为
+                    Antigravity 时可自由调用任意提供商。
+                  </T>
+                </span>
+              </div>
+            ) : null}
+
             {/* 4 Sequential Stage Cards */}
             <div className={cn("space-y-3 transition-opacity", !draft.enabled && "opacity-60")}>
               {/* Stage 1: Commander */}
@@ -834,14 +968,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                         <T>原型/规划模型（可选）</T>
                       </span>
                       <TeamOrchestrationModelSlot
-                        environmentId={environmentId}
-                        workspaceCwd={workspaceCwd}
                         value={draft.planner.modelSelection}
                         fallbackSelection={fallbackSelection}
                         instanceEntries={instanceEntries}
                         modelOptionsByInstance={modelOptionsByInstance}
-                        {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                        {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                        getModelDisabledReason={getOrchestrationModelDisabledReason}
                         onChange={(next) =>
                           setDraft((prev) => ({
                             ...prev,
@@ -859,14 +990,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                       <T>规划模型</T>
                     </span>
                     <TeamOrchestrationModelSlot
-                      environmentId={environmentId}
-                      workspaceCwd={workspaceCwd}
                       value={draft.planner.modelSelection}
                       fallbackSelection={fallbackSelection}
                       instanceEntries={instanceEntries}
                       modelOptionsByInstance={modelOptionsByInstance}
-                      {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                      {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                      getModelDisabledReason={getOrchestrationModelDisabledReason}
                       onChange={(next) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -890,6 +1018,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                         disabled={fallbackSelection === null}
                         onClick={() => {
                           if (!fallbackSelection) return;
+                          const converted = toTeamOrchestrationModelSelection(
+                            fallbackSelection,
+                            driverByInstanceId,
+                            providerGroupByInstanceId,
+                          );
                           setDraft((prev) => ({
                             ...prev,
                             planner: {
@@ -897,9 +1030,8 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                               panelModels: [
                                 ...prev.planner.panelModels,
                                 {
-                                  instanceId: fallbackSelection.instanceId,
-                                  model: fallbackSelection.model,
-                                  options: [...(fallbackSelection.options ?? [])],
+                                  ...converted,
+                                  options: [...(converted.options ?? [])],
                                 },
                               ],
                             },
@@ -919,14 +1051,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                             {gt("方案 {index}", { index: index + 1 })}
                           </span>
                           <TeamOrchestrationModelSlot
-                            environmentId={environmentId}
-                            workspaceCwd={workspaceCwd}
                             value={selection}
                             fallbackSelection={fallbackSelection}
                             instanceEntries={instanceEntries}
                             modelOptionsByInstance={modelOptionsByInstance}
-                            {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                            {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                            getModelDisabledReason={getOrchestrationModelDisabledReason}
                             onChange={(next) =>
                               setDraft((prev) => ({
                                 ...prev,
@@ -1028,14 +1157,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                           <T>常规 / 机械</T>
                         </div>
                         <TeamOrchestrationModelSlot
-                          environmentId={environmentId}
-                          workspaceCwd={workspaceCwd}
                           value={draft.implementer.routineModel}
                           fallbackSelection={fallbackSelection}
                           instanceEntries={instanceEntries}
                           modelOptionsByInstance={modelOptionsByInstance}
-                          {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                          {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                          getModelDisabledReason={getOrchestrationModelDisabledReason}
                           emptyLabel={gt("可选绑定")}
                           onChange={(next) =>
                             setDraft((prev) => ({
@@ -1050,14 +1176,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                           <T>核心功能</T>
                         </div>
                         <TeamOrchestrationModelSlot
-                          environmentId={environmentId}
-                          workspaceCwd={workspaceCwd}
                           value={draft.implementer.standardModel}
                           fallbackSelection={fallbackSelection}
                           instanceEntries={instanceEntries}
                           modelOptionsByInstance={modelOptionsByInstance}
-                          {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                          {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                          getModelDisabledReason={getOrchestrationModelDisabledReason}
                           emptyLabel={gt("可选绑定")}
                           onChange={(next) =>
                             setDraft((prev) => ({
@@ -1072,14 +1195,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                           <T>复杂攻坚</T>
                         </div>
                         <TeamOrchestrationModelSlot
-                          environmentId={environmentId}
-                          workspaceCwd={workspaceCwd}
                           value={draft.implementer.complexModel}
                           fallbackSelection={fallbackSelection}
                           instanceEntries={instanceEntries}
                           modelOptionsByInstance={modelOptionsByInstance}
-                          {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                          {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                          getModelDisabledReason={getOrchestrationModelDisabledReason}
                           emptyLabel={gt("可选绑定")}
                           onChange={(next) =>
                             setDraft((prev) => ({
@@ -1150,14 +1270,11 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                         <T>默认审核模型（本会话可随时切换）</T>
                       </span>
                       <TeamOrchestrationModelSlot
-                        environmentId={environmentId}
-                        workspaceCwd={workspaceCwd}
                         value={draft.reviewer.defaultModel}
                         fallbackSelection={fallbackSelection}
                         instanceEntries={instanceEntries}
                         modelOptionsByInstance={modelOptionsByInstance}
-                        {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                        {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                        getModelDisabledReason={getOrchestrationModelDisabledReason}
                         onChange={(next) =>
                           setDraft((prev) => ({
                             ...prev,
@@ -1281,16 +1398,13 @@ function TeamOrchestrationDialogContent(props: TeamOrchestrationDialogProps) {
                                   </span>
                                 </span>
                                 <TeamOrchestrationModelSlot
-                                  environmentId={environmentId}
-                                  workspaceCwd={workspaceCwd}
                                   value={override}
                                   fallbackSelection={
                                     draft.reviewer.defaultModel ?? fallbackSelection
                                   }
                                   instanceEntries={instanceEntries}
                                   modelOptionsByInstance={modelOptionsByInstance}
-                                  {...(getModelDisabledReason ? { getModelDisabledReason } : {})}
-                                  {...(onOpenProviderSetup ? { onOpenProviderSetup } : {})}
+                                  getModelDisabledReason={getOrchestrationModelDisabledReason}
                                   emptyLabel={gt("使用默认审核模型")}
                                   onChange={(next) =>
                                     setDraft((prev) => {

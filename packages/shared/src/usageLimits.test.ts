@@ -20,9 +20,14 @@ import {
   collectExternalUsageLinks,
   collectLimitPools,
   elapsedShare,
+  evaluateProviderQuotaForRouting,
   exhaustedUsageWindow,
+  findApigotoSiblingModelSlugs,
   paceOf,
   paceRemainingPercent,
+  parseApigotoCompositeModel,
+  rankProviderModelRoutesByCachedQuota,
+  rankProvidersByCachedQuota,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
@@ -2239,5 +2244,415 @@ describe("grouped ACP Registry limits (Factory Droid)", () => {
         ]),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("rankProvidersByCachedQuota", () => {
+  const checkedAt = "2026-09-03T11:55:00.000Z";
+  const futureReset = "2026-09-03T16:00:00.000Z";
+  const weekReset = "2026-09-09T00:00:00.000Z";
+  const monthReset = "2026-10-01T00:00:00.000Z";
+
+  const makeCodex = (
+    id: string,
+    windows: NonNullable<ServerProvider["usageLimits"]>["windows"],
+    extraLimits?: Partial<NonNullable<ServerProvider["usageLimits"]>>,
+  ) =>
+    provider({
+      instanceId: ProviderInstanceId.make(id),
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt,
+        windows,
+        ...extraLimits,
+      },
+    });
+
+  it("ranks by unified effective runway min(5h, week*4, month*8) with 10% normalized long-term health", () => {
+    const high5hTenPercentLong = makeCodex("codex_90_10", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 10, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 90, resetsAt: weekReset },
+      { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 90, resetsAt: monthReset },
+    ]);
+    const onePercent5hHighLong = makeCodex("codex_1_90", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 99, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 10, resetsAt: weekReset },
+      { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 10, resetsAt: monthReset },
+    ]);
+    const nearDeadWeek = makeCodex("codex_near_dead_week", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 5, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 99, resetsAt: weekReset },
+    ]);
+    const balancedHigh5h = makeCodex("codex_high_5h", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 10, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 20, resetsAt: weekReset },
+    ]);
+    const lower5h = makeCodex("codex_lower_5h", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 60, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 5, resetsAt: weekReset },
+    ]);
+    const noData = provider({
+      instanceId: ProviderInstanceId.make("codex_no_data"),
+      driver: ProviderDriverKind.make("codex"),
+    });
+    const exhausted = makeCodex("codex_exhausted", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 100, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 10, resetsAt: weekReset },
+    ]);
+
+    const ranked = rankProvidersByCachedQuota({
+      candidates: [
+        onePercent5hHighLong,
+        nearDeadWeek,
+        exhausted,
+        noData,
+        lower5h,
+        high5hTenPercentLong,
+        balancedHigh5h,
+      ],
+      nowMs: now,
+      model: "gpt-5.4",
+    });
+
+    // Tier 3 scores: high_5h=89.0 > lower_5h=45.5 > 90_10=37.0; Tier 2: no_data; Tier 1: 1_90=9.9 > near_dead_week=3.7; Tier 0: exhausted.
+    expect(ranked.map((entry) => entry.provider.instanceId)).toEqual([
+      "codex_high_5h",
+      "codex_lower_5h",
+      "codex_90_10",
+      "codex_no_data",
+      "codex_1_90",
+      "codex_near_dead_week",
+      "codex_exhausted",
+    ]);
+    expect(ranked.map((entry) => entry.tier)).toEqual([3, 3, 3, 2, 1, 1, 0]);
+  });
+
+  it("supports custom user cycle ratios and ranks Factory Droid Standard ahead of Core overage", () => {
+    const droidGroup = { id: "acpRegistry:factory-droid", label: "Factory Droid" } as const;
+    const makeDroid = (
+      id: string,
+      std: readonly [number, number, number],
+      core: readonly [number, number, number],
+    ) =>
+      provider({
+        instanceId: ProviderInstanceId.make(id),
+        driver: ProviderDriverKind.make("acpRegistry"),
+        usageLimits: {
+          checkedAt,
+          group: droidGroup,
+          windows: [
+            {
+              id: "standard-5h",
+              kind: "session",
+              label: "Standard · 5h",
+              usedPercent: 100 - std[0],
+              resetsAt: futureReset,
+              blocksModel: false,
+            },
+            {
+              id: "standard-weekly",
+              kind: "weekly",
+              label: "Standard · Weekly",
+              usedPercent: 100 - std[1],
+              resetsAt: weekReset,
+              blocksModel: false,
+            },
+            {
+              id: "standard-monthly",
+              kind: "monthly",
+              label: "Standard · Monthly",
+              usedPercent: 100 - std[2],
+              resetsAt: monthReset,
+              blocksModel: false,
+            },
+            {
+              id: "core-5h",
+              kind: "session",
+              label: "Core · 5h",
+              usedPercent: 100 - core[0],
+              resetsAt: futureReset,
+              blocksModel: false,
+            },
+            {
+              id: "core-weekly",
+              kind: "weekly",
+              label: "Core · Weekly",
+              usedPercent: 100 - core[1],
+              resetsAt: weekReset,
+              blocksModel: false,
+            },
+            {
+              id: "core-monthly",
+              kind: "monthly",
+              label: "Core · Monthly",
+              usedPercent: 100 - core[2],
+              resetsAt: monthReset,
+              blocksModel: false,
+            },
+          ],
+        },
+      });
+
+    // Real W1/W2/W3 snapshot: W2 (60/44/18) > W3 (100/100/2) > W1 (0/30/16 + Core 100/100/77)
+    const w1 = makeDroid("droid_w1", [0, 30, 16], [100, 100, 77]);
+    const w2 = makeDroid("droid_w2", [60, 44, 18], [100, 100, 100]);
+    const w3 = makeDroid("droid_w3", [100, 100, 2], [100, 100, 100]);
+
+    const rankedDefault = rankProvidersByCachedQuota({
+      candidates: [w1, w3, w2],
+      nowMs: now,
+      ratiosByPoolId: {
+        "acpRegistry:factory-droid": {
+          weeklyPercentPerShort: 25,
+          monthlyPercentPerShort: 12.5,
+        },
+      },
+    });
+    expect(rankedDefault.map((entry) => entry.provider.instanceId)).toEqual([
+      "droid_w2",
+      "droid_w3",
+      "droid_w1",
+    ]);
+    expect(rankedDefault.map((entry) => entry.tier)).toEqual([3, 3, 1]);
+
+    // If user configures 100% 5h = 2% monthly (50x), W3's 2% monthly equals 100% 5h and beats W2!
+    const rankedCustom = rankProvidersByCachedQuota({
+      candidates: [w1, w2, w3],
+      nowMs: now,
+      ratiosByPoolId: {
+        "acpRegistry:factory-droid": {
+          weeklyPercentPerShort: 25,
+          monthlyPercentPerShort: 2,
+        },
+      },
+    });
+    expect(rankedCustom[0]?.provider.instanceId).toBe("droid_w3");
+  });
+
+  it("accounts for monthly bottlenecks, local reset expiration, and retained windows after probeFailed", () => {
+    const tightMonth = makeCodex("codex_tight_month", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 10, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 30, resetsAt: weekReset },
+      { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 99, resetsAt: monthReset },
+    ]);
+    const healthyMonth = makeCodex("codex_healthy_month", [
+      { id: "primary", kind: "session", label: "5h", usedPercent: 25, resetsAt: futureReset },
+      { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 25, resetsAt: weekReset },
+      { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 20, resetsAt: monthReset },
+    ]);
+    const expiredExhausted = makeCodex(
+      "codex_expired_reset",
+      [
+        {
+          id: "primary",
+          kind: "session",
+          label: "5h",
+          usedPercent: 100,
+          resetsAt: "2026-09-03T11:59:00.000Z",
+        },
+        { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 15, resetsAt: weekReset },
+      ],
+      { unavailable: { reason: "probeFailed", message: "transient" } },
+    );
+
+    const ranked = rankProvidersByCachedQuota({
+      candidates: [tightMonth, healthyMonth, expiredExhausted],
+      nowMs: now,
+      model: "gpt-5.4",
+    });
+
+    // expiredExhausted: min(100, 680) = 100; healthyMonth: min(75, 600, 2400) = 75; tightMonth: min(90, 560, 30) = 30
+    expect(ranked.map((entry) => entry.provider.instanceId)).toEqual([
+      "codex_expired_reset",
+      "codex_healthy_month",
+      "codex_tight_month",
+    ]);
+    expect(
+      evaluateProviderQuotaForRouting(expiredExhausted, now, "gpt-5.4").shortRemainingPercent,
+    ).toBe(100);
+  });
+
+  it("orders exhausted instances by earliest reset time and treats unsupported usage as tier 2", () => {
+    const resetsLater = makeCodex("codex_later", [
+      {
+        id: "primary",
+        kind: "session",
+        label: "5h",
+        usedPercent: 100,
+        resetsAt: "2026-09-03T18:00:00.000Z",
+      },
+    ]);
+    const resetsSoon = makeCodex("codex_soon", [
+      {
+        id: "primary",
+        kind: "session",
+        label: "5h",
+        usedPercent: 100,
+        resetsAt: "2026-09-03T13:00:00.000Z",
+      },
+    ]);
+    const unsupported = makeCodex("codex_unsupported", [], {
+      unavailable: { reason: "unsupported", message: "API key" },
+    });
+
+    const ranked = rankProvidersByCachedQuota({
+      candidates: [resetsLater, resetsSoon, unsupported],
+      nowMs: now,
+    });
+    expect(ranked.map((entry) => entry.provider.instanceId)).toEqual([
+      "codex_unsupported",
+      "codex_soon",
+      "codex_later",
+    ]);
+    expect(ranked.map((entry) => entry.tier)).toEqual([2, 0, 0]);
+  });
+
+  it("isolates DeepSeek Harness apigoto key windows and picks the higher-quota sibling key within a single instance", () => {
+    expect(parseApigotoCompositeModel('["apigoto-1","deepseek-flash"]')).toEqual({
+      routeProvider: "apigoto-1",
+      modelName: "deepseek-flash",
+      format: "json",
+    });
+    expect(parseApigotoCompositeModel("apigoto-2/deepseek-flash")).toEqual({
+      routeProvider: "apigoto-2",
+      modelName: "deepseek-flash",
+      format: "slash",
+    });
+    expect(parseApigotoCompositeModel('["deepseek-official","deepseek-chat"]')).toBeNull();
+
+    const makeDsh = (
+      windows: ReadonlyArray<{
+        readonly id: string;
+        readonly usedPercent: number;
+        readonly resetsAt?: string;
+      }>,
+    ): ServerProvider =>
+      provider({
+        instanceId: ProviderInstanceId.make("dsh"),
+        driver: ProviderDriverKind.make("acpRegistry"),
+        displayName: "DeepSeek Harness",
+        models: [
+          {
+            slug: '["apigoto-1","deepseek-flash"]',
+            name: "deepseek-flash · Key 1",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: '["apigoto-2","deepseek-flash"]',
+            name: "deepseek-flash · Key 2",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: '["deepseek-official","deepseek-chat"]',
+            name: "deepseek-chat · Official",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        usageLimits: {
+          checkedAt: "2026-09-03T11:55:00.000Z",
+          group: { id: "acpRegistry:deepseek-harness", label: "DeepSeek Harness" },
+          windows: windows.map((item) => ({
+            id: item.id,
+            kind: "session",
+            label: item.id,
+            usedPercent: item.usedPercent,
+            windowDurationMins: 60,
+            blocksModel: false,
+            ...(item.resetsAt ? { resetsAt: item.resetsAt } : {}),
+          })),
+        },
+      });
+
+    const dshKey1Higher = makeDsh([
+      { id: "apigoto-rolling-apigoto-1", usedPercent: 10 },
+      { id: "apigoto-rolling-apigoto-2", usedPercent: 75 },
+    ]);
+
+    expect(findApigotoSiblingModelSlugs(dshKey1Higher, '["apigoto-2","deepseek-flash"]')).toEqual([
+      '["apigoto-1","deepseek-flash"]',
+      '["apigoto-2","deepseek-flash"]',
+    ]);
+    expect(
+      findApigotoSiblingModelSlugs(dshKey1Higher, '["deepseek-official","deepseek-chat"]'),
+    ).toEqual([]);
+
+    // Individual key evaluations must not mix sibling windows.
+    expect(
+      evaluateProviderQuotaForRouting(dshKey1Higher, now, '["apigoto-1","deepseek-flash"]')
+        .effectiveRunwayPercent,
+    ).toBe(90);
+    expect(
+      evaluateProviderQuotaForRouting(dshKey1Higher, now, '["apigoto-2","deepseek-flash"]')
+        .effectiveRunwayPercent,
+    ).toBe(25);
+
+    // Even when slot requested Key 2, Key 1 (90% remaining) beats Key 2 (25% remaining).
+    const rankedKey1 = rankProviderModelRoutesByCachedQuota({
+      candidates: [dshKey1Higher],
+      nowMs: now,
+      model: '["apigoto-2","deepseek-flash"]',
+    });
+    expect(rankedKey1.map((entry) => entry.model)).toEqual([
+      '["apigoto-1","deepseek-flash"]',
+      '["apigoto-2","deepseek-flash"]',
+    ]);
+
+    // When Key 1 is exhausted, Key 2 wins.
+    const dshKey1Exhausted = makeDsh([
+      { id: "apigoto-rolling-apigoto-1", usedPercent: 100 },
+      { id: "apigoto-rolling-apigoto-2", usedPercent: 60 },
+    ]);
+    const rankedKey2 = rankProviderModelRoutesByCachedQuota({
+      candidates: [dshKey1Exhausted],
+      nowMs: now,
+      model: '["apigoto-1","deepseek-flash"]',
+    });
+    expect(rankedKey2[0]?.model).toBe('["apigoto-2","deepseek-flash"]');
+    expect(rankedKey2.map((entry) => entry.tier)).toEqual([3, 0]);
+
+    // When quotas tie, preserve the originally requested key route.
+    const dshTied = makeDsh([
+      { id: "apigoto-rolling-apigoto-1", usedPercent: 40 },
+      { id: "apigoto-rolling-apigoto-2", usedPercent: 40 },
+    ]);
+    const rankedTied = rankProviderModelRoutesByCachedQuota({
+      candidates: [dshTied],
+      nowMs: now,
+      model: '["apigoto-2","deepseek-flash"]',
+    });
+    expect(rankedTied[0]?.model).toBe('["apigoto-2","deepseek-flash"]');
+
+    // When only Key 1 has cached data: healthy Key 1 (Tier 3) beats unknown Key 2 (Tier 2),
+    // whereas exhausted Key 1 (Tier 0) yields to unknown Key 2 (Tier 2).
+    const dshOnlyKey1Healthy = makeDsh([{ id: "apigoto-rolling-apigoto-1", usedPercent: 20 }]);
+    expect(
+      rankProviderModelRoutesByCachedQuota({
+        candidates: [dshOnlyKey1Healthy],
+        nowMs: now,
+        model: '["apigoto-2","deepseek-flash"]',
+      })[0]?.model,
+    ).toBe('["apigoto-1","deepseek-flash"]');
+
+    const dshOnlyKey1Exhausted = makeDsh([{ id: "apigoto-rolling-apigoto-1", usedPercent: 100 }]);
+    expect(
+      rankProviderModelRoutesByCachedQuota({
+        candidates: [dshOnlyKey1Exhausted],
+        nowMs: now,
+        model: '["apigoto-1","deepseek-flash"]',
+      })[0]?.model,
+    ).toBe('["apigoto-2","deepseek-flash"]');
+
+    // Non-apigoto model on the same instance is never rewritten to an apigoto route.
+    const rankedOfficial = rankProviderModelRoutesByCachedQuota({
+      candidates: [dshKey1Higher],
+      nowMs: now,
+      model: '["deepseek-official","deepseek-chat"]',
+    });
+    expect(rankedOfficial.map((entry) => entry.model)).toEqual([
+      '["deepseek-official","deepseek-chat"]',
+    ]);
   });
 });

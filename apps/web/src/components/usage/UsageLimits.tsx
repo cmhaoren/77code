@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   type ProviderConsumeResetCreditOutcome,
   ProviderConsumeResetCreditInput,
+  type ProviderQuotaCycleRatio,
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
@@ -410,6 +411,9 @@ export function UsageLimitsSection({
     | undefined;
 }) {
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "save provider quota routing ratios",
+  });
   const hiddenDrivers = new Set<ServerProvider["driver"]>(
     [...hiddenProviders]
       .filter((provider) => PROVIDER_PRESENTATION[provider].driverKind !== "acpRegistry")
@@ -456,12 +460,42 @@ export function UsageLimitsSection({
       ];
     }),
   );
+  const quotaRoutingRatios: Record<string, ProviderQuotaCycleRatio> = {};
+  for (const presentation of selected.values()) {
+    const ratios = presentation.serverConfig?.settings.providerQuotaRoutingRatios;
+    if (!ratios) continue;
+    for (const [poolId, ratio] of Object.entries(ratios)) {
+      if (quotaRoutingRatios[poolId] === undefined) {
+        quotaRoutingRatios[poolId] = ratio;
+      }
+    }
+  }
+
+  const handleSaveQuotaRoutingRatio = (poolId: string, ratio: ProviderQuotaCycleRatio | null) => {
+    for (const [envId, presentation] of selected) {
+      const currentSettings = presentation.serverConfig?.settings;
+      if (!currentSettings) continue;
+      const nextRatios = { ...currentSettings.providerQuotaRoutingRatios };
+      if (ratio === null) {
+        delete nextRatios[poolId];
+      } else {
+        nextRatios[poolId] = ratio;
+      }
+      void updateSettings({
+        environmentId: envId,
+        input: { patch: { providerQuotaRoutingRatios: nextRatios } },
+      });
+    }
+  };
+
   return (
     <UsageLimitsPooled
       presentations={selected}
       now={now}
       refreshingGroupIds={refreshingGroupIds}
       onRefreshGroup={onRefreshGroup}
+      quotaRoutingRatios={quotaRoutingRatios}
+      onSaveQuotaRoutingRatio={handleSaveQuotaRoutingRatio}
     />
   );
 }

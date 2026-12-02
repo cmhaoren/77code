@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type TeamOrchestrationConfig } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type TeamOrchestrationConfig,
+} from "@t3tools/contracts";
 import {
   applyCommanderModeDefaults,
   buildTeamOrchestrationRetroPrompt,
@@ -10,9 +14,14 @@ import {
   computeTeamOrchestrationFingerprint,
   createDefaultTeamNormCards,
   createDefaultTeamOrchestrationConfig,
+  findAntigravityTeamOrchestrationBindings,
   getBuiltInTeamOrchestrationPresets,
   inferTeamOrchestrationStageFromRole,
+  isAntigravityProviderInstance,
+  isTeamOrchestrationProviderModelSelection,
+  stripAntigravityTeamOrchestrationBindings,
   summarizeTeamOrchestrationBadge,
+  upgradeLegacyTeamOrchestrationBindings,
 } from "./teamOrchestration.ts";
 
 describe("teamOrchestration", () => {
@@ -230,10 +239,13 @@ describe("teamOrchestration", () => {
     expect(inferTeamOrchestrationStageFromRole(undefined)).toBeUndefined();
 
     const pinned = collectTeamOrchestrationModelSelections(config);
-    expect(pinned.map((item) => `${item.instanceId}:${item.model}`)).toEqual([
-      'dsh:["apigoto-1","deepseek-flash"]',
-      "antigravity:gemini-4-neon",
-    ]);
+    expect(
+      pinned.map((item) =>
+        isTeamOrchestrationProviderModelSelection(item)
+          ? `provider:${item.driverKind}:${item.model}`
+          : `${item.instanceId}:${item.model}`,
+      ),
+    ).toEqual(['dsh:["apigoto-1","deepseek-flash"]', "antigravity:gemini-4-neon"]);
     expect(collectTeamOrchestrationModelSelections({ ...config, enabled: false })).toEqual([]);
   });
 
@@ -326,5 +338,176 @@ describe("teamOrchestration", () => {
     expect(retro).toContain("### `planner.prototype`");
     expect(retro).toContain("### `reviewer.interrogate`");
     expect(retro).not.toContain("### `reviewer.multi`");
+  });
+
+  it("detects and strips Antigravity bindings across all orchestration slots", () => {
+    const agDefault = ProviderInstanceId.make("antigravity");
+    const agCustom = ProviderInstanceId.make("my_ag_profile");
+    const codex = ProviderInstanceId.make("codex");
+    const claude = ProviderInstanceId.make("claudeAgent");
+    const driverMap = new Map<string, string>([
+      [agDefault, "antigravity"],
+      [agCustom, "antigravity"],
+      [codex, "codex"],
+      [claude, "claudeAgent"],
+    ]);
+
+    expect(isAntigravityProviderInstance(agDefault, driverMap)).toBe(true);
+    expect(isAntigravityProviderInstance(agCustom, driverMap)).toBe(true);
+    expect(isAntigravityProviderInstance("antigravity_backup")).toBe(true);
+    expect(isAntigravityProviderInstance(codex, driverMap)).toBe(false);
+
+    const base = createDefaultTeamOrchestrationConfig();
+    const config: TeamOrchestrationConfig = {
+      ...base,
+      enabled: true,
+      planner: {
+        mode: "panel",
+        modelSelection: { instanceId: agDefault, model: "gemini-4-neon" },
+        panelModels: [
+          { instanceId: claude, model: "claude-opus-4-6" },
+          { instanceId: agCustom, model: "gemini-4-neon" },
+        ],
+      },
+      implementer: {
+        ...base.implementer,
+        routineModel: { instanceId: codex, model: "gpt-5.4" },
+        standardModel: { instanceId: agDefault, model: "gemini-4-neon" },
+        complexModel: { instanceId: agCustom, model: "gemini-4-neon" },
+      },
+      reviewer: {
+        ...base.reviewer,
+        defaultModel: { instanceId: agDefault, model: "gemini-4-neon" },
+        angleModelOverrides: {
+          correctness: { instanceId: agCustom, model: "gemini-4-neon" },
+          "blast-radius": { instanceId: claude, model: "claude-sonnet-4-6" },
+        },
+      },
+    };
+
+    const bindings = findAntigravityTeamOrchestrationBindings(config, driverMap);
+    expect(bindings).toEqual([
+      "方案官模型",
+      "方案官候选方案 #2",
+      "执行官（核心功能）",
+      "执行官（复杂攻坚）",
+      "审核官默认模型",
+      "审核维度（正确性）",
+    ]);
+
+    const { config: stripped, removedSlots } = stripAntigravityTeamOrchestrationBindings(
+      config,
+      driverMap,
+    );
+    expect(removedSlots).toEqual(bindings);
+    expect(findAntigravityTeamOrchestrationBindings(stripped, driverMap)).toEqual([]);
+    expect(stripped.planner.modelSelection).toBeNull();
+    expect(stripped.planner.panelModels).toEqual([
+      { instanceId: claude, model: "claude-opus-4-6" },
+    ]);
+    expect(stripped.implementer.routineModel).toEqual({ instanceId: codex, model: "gpt-5.4" });
+    expect(stripped.implementer.standardModel).toBeNull();
+    expect(stripped.implementer.complexModel).toBeNull();
+    expect(stripped.reviewer.defaultModel).toBeNull();
+    expect(stripped.reviewer.angleModelOverrides).toEqual({
+      "blast-radius": { instanceId: claude, model: "claude-sonnet-4-6" },
+    });
+  });
+
+  it("upgrades non-Antigravity concrete bindings to provider pools while keeping Antigravity and ACP Registry pinned", () => {
+    const agCustom = ProviderInstanceId.make("antigravity_2");
+    const codex2 = ProviderInstanceId.make("codex_work");
+    const claude2 = ProviderInstanceId.make("claude_alt");
+    const acpAgent = ProviderInstanceId.make("dsh");
+    const driverMap = new Map<string, string>([
+      [agCustom, "antigravity"],
+      [codex2, "codex"],
+      [claude2, "claudeAgent"],
+      [acpAgent, "acpRegistry"],
+    ]);
+
+    const base = createDefaultTeamOrchestrationConfig();
+    const legacy: TeamOrchestrationConfig = {
+      ...base,
+      enabled: true,
+      planner: {
+        mode: "single",
+        modelSelection: {
+          instanceId: codex2,
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+        panelModels: [],
+      },
+      implementer: {
+        ...base.implementer,
+        routineModel: { instanceId: acpAgent, model: "DeepSeek-V4.1" },
+        standardModel: { instanceId: claude2, model: "claude-sonnet-4-6" },
+        complexModel: { instanceId: agCustom, model: "gemini-4-neon" },
+      },
+      reviewer: {
+        ...base.reviewer,
+        defaultModel: {
+          scope: "provider",
+          driverKind: ProviderDriverKind.make("antigravity"),
+          model: "gemini-4-neon",
+        },
+        angleModelOverrides: {},
+      },
+    };
+
+    const upgraded = upgradeLegacyTeamOrchestrationBindings(legacy, driverMap);
+    expect(upgraded.planner.modelSelection).toEqual({
+      scope: "provider",
+      driverKind: ProviderDriverKind.make("codex"),
+      model: "gpt-5.4",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    });
+    expect(upgraded.implementer.routineModel).toEqual({
+      instanceId: acpAgent,
+      model: "DeepSeek-V4.1",
+    });
+    expect(upgraded.implementer.standardModel).toEqual({
+      scope: "provider",
+      driverKind: ProviderDriverKind.make("claudeAgent"),
+      model: "claude-sonnet-4-6",
+    });
+    expect(upgraded.implementer.complexModel).toEqual({
+      instanceId: agCustom,
+      model: "gemini-4-neon",
+    });
+
+    // Even a hand-crafted Antigravity provider-pool binding is still caught by the guard.
+    expect(findAntigravityTeamOrchestrationBindings(upgraded, driverMap)).toEqual([
+      "执行官（复杂攻坚）",
+      "审核官默认模型",
+    ]);
+
+    const compiled = compileTeamOrchestrationInstructions({
+      config: upgraded,
+      providerLabelByInstanceId: new Map([[agCustom, "Antigravity 2"]]),
+    });
+    expect(compiled).toContain(
+      'Codex (driverKind: "codex"，不传 providerInstanceId，由服务端按最新缓存用量自动择优实例), model: "gpt-5.4", options: {"reasoningEffort":"high"}',
+    );
+    expect(compiled).toContain(
+      'Antigravity 2 (providerInstanceId: "antigravity_2"), model: "gemini-4-neon"',
+    );
+
+    const droidPoolConfig = upgradeLegacyTeamOrchestrationBindings(
+      legacy,
+      driverMap,
+      new Map([[acpAgent, "acp:deepseek-harness"]]),
+    );
+    expect(droidPoolConfig.implementer.routineModel).toEqual({
+      scope: "provider",
+      driverKind: ProviderDriverKind.make("acpRegistry"),
+      providerGroup: "acp:deepseek-harness",
+      model: "DeepSeek-V4.1",
+    });
+    const compiledWithPool = compileTeamOrchestrationInstructions({ config: droidPoolConfig });
+    expect(compiledWithPool).toContain(
+      'DeepSeek Harness (driverKind: "acpRegistry", providerGroup: "acp:deepseek-harness"，不传 providerInstanceId，由服务端按最新缓存用量自动择优实例), model: "DeepSeek-V4.1"',
+    );
   });
 });

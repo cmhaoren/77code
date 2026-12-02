@@ -150,6 +150,18 @@ export const ProviderConsumeResetCreditResult = Schema.Struct({
 });
 export type ProviderConsumeResetCreditResult = typeof ProviderConsumeResetCreditResult.Type;
 
+export const ProviderQuotaCycleRatio = Schema.Struct({
+  /** Weekly % equivalent to 100% of the shortest/5h cycle (e.g. 25 means 100% 5h = 25% weekly). */
+  weeklyPercentPerShort: Schema.optional(
+    Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1000)),
+  ),
+  /** Monthly % equivalent to 100% of the shortest/5h cycle (or weekly if no 5h) (e.g. 12.5 means 100% 5h = 12.5% monthly). */
+  monthlyPercentPerShort: Schema.optional(
+    Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1000)),
+  ),
+});
+export type ProviderQuotaCycleRatio = typeof ProviderQuotaCycleRatio.Type;
+
 export const UsageLimitsReport = Schema.Struct({
   createdAt: IsoDateTime,
   accounts: Schema.Array(

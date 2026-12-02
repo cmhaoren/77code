@@ -1,8 +1,16 @@
-import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProviderInstanceId,
+  ProviderQuotaCycleRatio,
+  ServerProvider,
+} from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_URL,
   collectLimitAccounts,
   collectLimitPools,
+  DEFAULT_QUOTA_MONTHLY_PERCENT_PER_SHORT,
+  DEFAULT_QUOTA_MONTHLY_PERCENT_PER_WEEK,
+  DEFAULT_QUOTA_WEEKLY_PERCENT_PER_SHORT,
   displayLimitWindows,
   type LimitAccount,
   type LimitPool,
@@ -786,12 +794,154 @@ function collectPendingLimitGroups(
   return [...groups.values()].map(({ seenTargets: _seen, ...group }) => group);
 }
 
+function parsePositiveRatioInput(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1000) {
+    return undefined;
+  }
+  return Math.round(parsed * 100) / 100;
+}
+
+function PoolQuotaCycleRatioEditor({
+  poolId,
+  hasSession,
+  hasWeekly,
+  hasMonthly,
+  savedRatio,
+  onSave,
+}: {
+  readonly poolId: string;
+  readonly hasSession: boolean;
+  readonly hasWeekly: boolean;
+  readonly hasMonthly: boolean;
+  readonly savedRatio: ProviderQuotaCycleRatio | undefined;
+  readonly onSave: (poolId: string, ratio: ProviderQuotaCycleRatio | null) => void;
+}) {
+  const gt = useGT();
+  const [weeklyDraft, setWeeklyDraft] = useState<string | null>(null);
+  const [monthlyDraft, setMonthlyDraft] = useState<string | null>(null);
+
+  const weeklyValue =
+    weeklyDraft ??
+    (savedRatio?.weeklyPercentPerShort !== undefined
+      ? String(savedRatio.weeklyPercentPerShort)
+      : "");
+  const monthlyValue =
+    monthlyDraft ??
+    (savedRatio?.monthlyPercentPerShort !== undefined
+      ? String(savedRatio.monthlyPercentPerShort)
+      : "");
+
+  const commit = (nextWeeklyText: string, nextMonthlyText: string) => {
+    const nextWeekly =
+      hasSession && hasWeekly ? parsePositiveRatioInput(nextWeeklyText) : undefined;
+    const nextMonthly = hasMonthly ? parsePositiveRatioInput(nextMonthlyText) : undefined;
+    setWeeklyDraft(null);
+    setMonthlyDraft(null);
+    if (
+      nextWeekly === savedRatio?.weeklyPercentPerShort &&
+      nextMonthly === savedRatio?.monthlyPercentPerShort
+    ) {
+      return;
+    }
+    if (nextWeekly === undefined && nextMonthly === undefined) {
+      onSave(poolId, null);
+      return;
+    }
+    onSave(poolId, {
+      ...(nextWeekly !== undefined ? { weeklyPercentPerShort: nextWeekly } : {}),
+      ...(nextMonthly !== undefined ? { monthlyPercentPerShort: nextMonthly } : {}),
+    });
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-1 text-2xs text-muted-foreground">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span className="cursor-help rounded bg-background/60 px-1.5 py-0.5 font-medium text-foreground/80" />
+          }
+        >
+          {hasSession ? gt("100% 5h") : gt("100% 周")}
+        </TooltipTrigger>
+        <TooltipPopup side="top" className="max-w-xs">
+          {gt(
+            "团队编排器多实例择优换算比例：填写各周期等价百分比，用于按统一续航自动选实例（留空使用默认值）。",
+          )}
+        </TooltipPopup>
+      </Tooltip>
+      {hasSession && hasWeekly ? (
+        <label className="inline-flex items-center gap-1">
+          <span>=</span>
+          <input
+            type="number"
+            inputMode="decimal"
+            step="any"
+            min="0.1"
+            max="1000"
+            aria-label={gt("100% 5h 等价周额度百分比")}
+            placeholder={String(DEFAULT_QUOTA_WEEKLY_PERCENT_PER_SHORT)}
+            value={weeklyValue}
+            onChange={(event) => setWeeklyDraft(event.target.value)}
+            onBlur={(event) => commit(event.currentTarget.value, monthlyValue)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                setWeeklyDraft(null);
+                event.currentTarget.blur();
+              }
+            }}
+            className="h-5 w-14 rounded border border-border/70 bg-background/80 px-1.5 text-center text-2xs tabular-nums text-foreground outline-none placeholder:text-muted-foreground/60 focus-visible:border-ring"
+          />
+          <span>{gt("% 周")}</span>
+        </label>
+      ) : null}
+      {hasMonthly ? (
+        <label className="inline-flex items-center gap-1">
+          <span>=</span>
+          <input
+            type="number"
+            inputMode="decimal"
+            step="any"
+            min="0.1"
+            max="1000"
+            aria-label={hasSession ? gt("100% 5h 等价月额度百分比") : gt("100% 周等价月额度百分比")}
+            placeholder={String(
+              hasSession
+                ? DEFAULT_QUOTA_MONTHLY_PERCENT_PER_SHORT
+                : DEFAULT_QUOTA_MONTHLY_PERCENT_PER_WEEK,
+            )}
+            value={monthlyValue}
+            onChange={(event) => setMonthlyDraft(event.target.value)}
+            onBlur={(event) => commit(weeklyValue, event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                setMonthlyDraft(null);
+                event.currentTarget.blur();
+              }
+            }}
+            className="h-5 w-14 rounded border border-border/70 bg-background/80 px-1.5 text-center text-2xs tabular-nums text-foreground outline-none placeholder:text-muted-foreground/60 focus-visible:border-ring"
+          />
+          <span>{gt("% 月")}</span>
+        </label>
+      ) : null}
+    </div>
+  );
+}
+
 function PoolSection({
   pool,
   now,
   refreshTargets,
   refreshing,
   onRefresh,
+  savedQuotaRatio,
+  onSaveQuotaRoutingRatio,
 }: {
   readonly pool: LimitPool;
   readonly now: number;
@@ -800,6 +950,10 @@ function PoolSection({
   readonly onRefresh?:
     | ((groupId: string, targets: readonly LimitRefreshTarget[]) => void)
     | undefined;
+  readonly savedQuotaRatio?: ProviderQuotaCycleRatio | undefined;
+  readonly onSaveQuotaRoutingRatio?:
+    | ((poolId: string, ratio: ProviderQuotaCycleRatio | null) => void)
+    | undefined;
 }) {
   const color = barColor(pool.driver, pool.id);
   const label =
@@ -807,24 +961,43 @@ function PoolSection({
   const windows = displayLimitWindows(pool);
   const gt = useGT();
   const m = useMessages();
+  const hasSession = windows.some((window) => window.kind === "session");
+  const hasWeekly = windows.some((window) => window.kind === "weekly");
+  const hasMonthly = windows.some((window) => window.kind === "monthly");
+  const cycleCount = (hasSession ? 1 : 0) + (hasWeekly ? 1 : 0) + (hasMonthly ? 1 : 0);
+  const showCycleRatioEditor =
+    pool.driver !== "antigravity" && cycleCount >= 2 && onSaveQuotaRoutingRatio !== undefined;
+
   return (
     <section
       data-slot="usage-limit-pool"
       className="overflow-hidden rounded-lg border border-border/60 bg-card/30"
     >
-      <header className="flex items-center justify-between gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
-        <h2 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
-          <ProviderInstanceIcon
-            driverKind={pool.driver}
-            displayName={label}
-            acpRegistryAgentId={acpRegistryAgentIdForLimitGroup(pool.id)}
-            acpRegistryIconUrl={pool.iconUrl}
-            indicatorBackground="var(--background)"
-            className="size-4 shrink-0"
-            iconClassName="size-3.5 text-foreground/80"
-          />
-          <span className="truncate">{label}</span>
-        </h2>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h2 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
+            <ProviderInstanceIcon
+              driverKind={pool.driver}
+              displayName={label}
+              acpRegistryAgentId={acpRegistryAgentIdForLimitGroup(pool.id)}
+              acpRegistryIconUrl={pool.iconUrl}
+              indicatorBackground="var(--background)"
+              className="size-4 shrink-0"
+              iconClassName="size-3.5 text-foreground/80"
+            />
+            <span className="truncate">{label}</span>
+          </h2>
+          {showCycleRatioEditor ? (
+            <PoolQuotaCycleRatioEditor
+              poolId={pool.id}
+              hasSession={hasSession}
+              hasWeekly={hasWeekly}
+              hasMonthly={hasMonthly}
+              savedRatio={savedQuotaRatio}
+              onSave={onSaveQuotaRoutingRatio}
+            />
+          ) : null}
+        </div>
         {onRefresh && refreshTargets.length > 0 ? (
           <Button
             type="button"
@@ -921,12 +1094,18 @@ export function UsageLimitsPooled({
   now,
   refreshingGroupIds,
   onRefreshGroup,
+  quotaRoutingRatios,
+  onSaveQuotaRoutingRatio,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
   readonly refreshingGroupIds?: ReadonlySet<string> | undefined;
   readonly onRefreshGroup?:
     | ((groupId: string, targets: readonly LimitRefreshTarget[]) => void)
+    | undefined;
+  readonly quotaRoutingRatios?: Readonly<Record<string, ProviderQuotaCycleRatio>> | undefined;
+  readonly onSaveQuotaRoutingRatio?:
+    | ((poolId: string, ratio: ProviderQuotaCycleRatio | null) => void)
     | undefined;
 }) {
   const gt = useGT();
@@ -959,6 +1138,8 @@ export function UsageLimitsPooled({
               refreshTargets={collectPoolRefreshTargets(presentations, pool)}
               refreshing={refreshingGroupIds?.has(pool.id) ?? false}
               onRefresh={onRefreshGroup}
+              savedQuotaRatio={quotaRoutingRatios?.[pool.id]}
+              onSaveQuotaRoutingRatio={onSaveQuotaRoutingRatio}
             />
           </Fragment>
         ))}

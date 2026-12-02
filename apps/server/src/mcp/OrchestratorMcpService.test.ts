@@ -3057,6 +3057,208 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect(
+    "routes driverKind delegation by cached quota without probing and skips instances missing the requested model",
+    () =>
+      Effect.gen(function* () {
+        const altBestId = ProviderInstanceId.make("codex_best");
+        const altLowWeekId = ProviderInstanceId.make("codex_low_week");
+        const altMissingModelId = ProviderInstanceId.make("codex_missing_model");
+        const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        let delegated = false;
+        const checkedAt = "2026-09-03T11:55:00.000Z";
+        const future5h = "2099-01-01T05:00:00.000Z";
+        const futureWeek = "2099-01-07T00:00:00.000Z";
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: altBestId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Implement feature.",
+          title: null,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+          startedAt: null,
+          completedAt: null,
+        };
+
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? parentProjection(delegated ? [task] : [])
+                  : childProjection,
+              ),
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            assertProviderInstanceEnabled: () => Effect.void,
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    delegated = true;
+                  }),
+                ),
+                Effect.as({
+                  sequence: 1,
+                  storedEvents: [
+                    {
+                      sequence: 1,
+                      commandId: null,
+                      event: { type: "subagent.updated", payload: task },
+                    },
+                  ],
+                } as never),
+              ),
+          }),
+          providerRegistryLayer([
+            {
+              ...providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+              usageLimits: {
+                checkedAt,
+                windows: [
+                  {
+                    id: "primary",
+                    kind: "session",
+                    label: "5h",
+                    usedPercent: 99,
+                    resetsAt: future5h,
+                  },
+                  {
+                    id: "secondary",
+                    kind: "weekly",
+                    label: "Weekly",
+                    usedPercent: 10,
+                    resetsAt: futureWeek,
+                  },
+                ],
+              },
+            },
+            {
+              ...providerSnapshot({
+                instanceId: altLowWeekId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+              usageLimits: {
+                checkedAt,
+                windows: [
+                  {
+                    id: "primary",
+                    kind: "session",
+                    label: "5h",
+                    usedPercent: 5,
+                    resetsAt: future5h,
+                  },
+                  {
+                    id: "secondary",
+                    kind: "weekly",
+                    label: "Weekly",
+                    usedPercent: 99,
+                    resetsAt: futureWeek,
+                  },
+                ],
+              },
+            },
+            {
+              ...providerSnapshot({
+                instanceId: altMissingModelId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.3-mini",
+              }),
+              usageLimits: {
+                checkedAt,
+                windows: [
+                  {
+                    id: "primary",
+                    kind: "session",
+                    label: "5h",
+                    usedPercent: 0,
+                    resetsAt: future5h,
+                  },
+                  {
+                    id: "secondary",
+                    kind: "weekly",
+                    label: "Weekly",
+                    usedPercent: 0,
+                    resetsAt: futureWeek,
+                  },
+                ],
+              },
+            },
+            {
+              ...providerSnapshot({
+                instanceId: altBestId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+              usageLimits: {
+                checkedAt,
+                windows: [
+                  {
+                    id: "primary",
+                    kind: "session",
+                    label: "5h",
+                    usedPercent: 10,
+                    resetsAt: future5h,
+                  },
+                  {
+                    id: "secondary",
+                    kind: "weekly",
+                    label: "Weekly",
+                    usedPercent: 90,
+                    resetsAt: futureWeek,
+                  },
+                ],
+              },
+            },
+          ]),
+          adapterRegistryLayer([codexInstanceId, altLowWeekId, altMissingModelId, altBestId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          ServerSettings.layerTest(),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.delegateTask(scope, {
+            task: "Implement feature.",
+            target: {
+              driverKind: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            },
+            mode: "async",
+            clientRequestId: "delegate-driver-quota-routing-1",
+          });
+          assert.equal(result.status, "running");
+          const commands = yield* Ref.get(dispatched);
+          assert.equal(commands.length, 1);
+          const request = commands[0] as {
+            modelSelection: { instanceId: string; model: string };
+          };
+          assert.equal(request.modelSelection.instanceId, altBestId);
+          assert.equal(request.modelSelection.model, "gpt-5.4");
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
+  );
+
   it.effect.each(["async", "wait"] as const)(
     "prepares a delegated child whose %s caller goes away after its run commits",
     (mode) =>
@@ -3891,6 +4093,210 @@ describe("OrchestratorMcpService provider resolution", () => {
             }
           }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
         }
+      }),
+  );
+
+  it.effect(
+    "routes pooled DeepSeek Harness delegation to the highest-quota apigoto key within a single instance while honoring explicit instance pins",
+    () =>
+      Effect.gen(function* () {
+        const dshInstanceId = ProviderInstanceId.make("dsh");
+        const acpDriver = ProviderDriverKind.make("acpRegistry");
+        const codexDriver = ProviderDriverKind.make("codex");
+        const parentModelSelection = {
+          instanceId: codexInstanceId,
+          model: "gpt-5.4",
+        };
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: acpDriver,
+          providerInstanceId: dshInstanceId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Implement fix.",
+          title: null,
+          model: '["apigoto-1","deepseek-flash"]',
+          status: "running",
+          result: null,
+          startedAt: null,
+          completedAt: null,
+        };
+        const reasoningOptionDescriptor = {
+          id: "reasoning_effort",
+          type: "select" as const,
+          label: "Reasoning",
+          options: [
+            { id: "_t3/empty", label: "Default" },
+            { id: "high", label: "High", isDefault: true },
+            { id: "max", label: "Max" },
+          ],
+        };
+        const dshProvider: ServerProvider = {
+          ...providerSnapshot({
+            instanceId: dshInstanceId,
+            driver: acpDriver,
+            model: '["apigoto-1","deepseek-flash"]',
+            enabled: true,
+          }),
+          displayName: "DeepSeek Harness",
+          models: [
+            {
+              slug: '["apigoto-1","deepseek-flash"]',
+              name: "deepseek-flash · Key 1",
+              isCustom: false,
+              capabilities: { optionDescriptors: [reasoningOptionDescriptor] },
+            },
+            {
+              slug: '["apigoto-2","deepseek-flash"]',
+              name: "deepseek-flash · Key 2",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    ...reasoningOptionDescriptor,
+                    options: [
+                      { id: "_t3/empty", label: "Default" },
+                      { id: "high", label: "High" },
+                      { id: "max", label: "Max", isDefault: true },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+          usageLimits: {
+            checkedAt: "2026-04-06T00:00:00.000Z",
+            group: { id: "acpRegistry:deepseek-harness", label: "DeepSeek Harness" },
+            windows: [
+              {
+                id: "apigoto-rolling-apigoto-1",
+                kind: "session",
+                label: "apigoto · Key 1 · 1h",
+                usedPercent: 15,
+                windowDurationMins: 60,
+                blocksModel: false,
+              },
+              {
+                id: "apigoto-rolling-apigoto-2",
+                kind: "session",
+                label: "apigoto · Key 2 · 1h",
+                usedPercent: 75,
+                windowDurationMins: 60,
+                blocksModel: false,
+              },
+            ],
+          },
+        };
+
+        const runDelegation = (target: OrchestratorMcpTarget, requestId: string) =>
+          Effect.gen(function* () {
+            const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
+            let delegated = false;
+            const layerDependencies = Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                hasReceipt: () => Effect.succeed(false),
+                assertProviderInstanceEnabled: () => Effect.void,
+                isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentProjection(delegated ? [task] : [], parentModelSelection)
+                      : childProjection,
+                  ),
+                dispatch: (command) =>
+                  Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        delegated = true;
+                      }),
+                    ),
+                    Effect.as({
+                      sequence: 1,
+                      storedEvents: [
+                        {
+                          sequence: 1,
+                          commandId: null,
+                          event: { type: "subagent.updated", payload: task },
+                        },
+                      ],
+                    } as never),
+                  ),
+              }),
+              ServerSettings.layerTest(),
+              providerRegistryLayer([
+                providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver: codexDriver,
+                  model: "gpt-5.4",
+                  enabled: true,
+                }),
+                dshProvider,
+              ]),
+              adapterRegistryLayer([codexInstanceId, dshInstanceId]),
+              Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            );
+            return yield* Effect.gen(function* () {
+              const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+              yield* service.delegateTask(scope, {
+                task: "Implement fix.",
+                target,
+                mode: "async",
+                clientRequestId: requestId,
+              });
+              const commands = yield* Ref.get(dispatched);
+              return commands[0] as {
+                readonly modelSelection: {
+                  readonly instanceId: string;
+                  readonly model: string;
+                  readonly options?: ReadonlyArray<{
+                    readonly id: string;
+                    readonly value: unknown;
+                  }>;
+                };
+              };
+            }).pipe(
+              Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))),
+            );
+          });
+
+        // Pool delegation requesting Key 2 must reroute to Key 1 (85% remaining > 25% remaining) while preserving Max effort.
+        const pooledRequest = yield* runDelegation(
+          {
+            driverKind: acpDriver,
+            providerGroup: "acp:deepseek-harness",
+            model: '["apigoto-2","deepseek-flash"]',
+            options: [{ id: "reasoning_effort", value: "max" }],
+          },
+          "dsh-pooled-key-route",
+        );
+        assert.equal(pooledRequest.modelSelection.instanceId, dshInstanceId);
+        assert.equal(pooledRequest.modelSelection.model, '["apigoto-1","deepseek-flash"]');
+        assert.deepEqual(pooledRequest.modelSelection.options, [
+          { id: "reasoning_effort", value: "max" },
+        ]);
+
+        // Explicit providerInstanceId pin must keep the requested Key 2 untouched.
+        const pinnedRequest = yield* runDelegation(
+          {
+            providerInstanceId: dshInstanceId,
+            model: '["apigoto-2","deepseek-flash"]',
+            options: [{ id: "reasoning_effort", value: "max" }],
+          },
+          "dsh-pinned-key-route",
+        );
+        assert.equal(pinnedRequest.modelSelection.instanceId, dshInstanceId);
+        assert.equal(pinnedRequest.modelSelection.model, '["apigoto-2","deepseek-flash"]');
       }),
   );
 

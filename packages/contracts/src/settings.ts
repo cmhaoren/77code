@@ -35,6 +35,7 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProviderQuotaCycleRatio } from "./providerUsageLimits.ts";
 import { TeamOrchestrationPreset } from "./teamOrchestration.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
@@ -1584,6 +1585,10 @@ export const ServerSettings = Schema.Struct({
   defaultTeamOrchestrationPresetId: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Per-provider-pool cycle ratios for cached-quota subagent routing (keyed by usageLimits group id or driver). */
+  providerQuotaRoutingRatios: Schema.Record(Schema.String, ProviderQuotaCycleRatio).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
 
   pullRequestMergeMethod: Schema.NullOr(PullRequestMergeMethod).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -1984,6 +1989,9 @@ export const ServerSettingsPatch = Schema.Struct({
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   teamOrchestrationPresets: Schema.optionalKey(Schema.Array(TeamOrchestrationPreset)),
   defaultTeamOrchestrationPresetId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  providerQuotaRoutingRatios: Schema.optionalKey(
+    Schema.Record(Schema.String, ProviderQuotaCycleRatio),
+  ),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
   observability: Schema.optionalKey(
     Schema.Struct({

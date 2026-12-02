@@ -1,20 +1,24 @@
-import type {
-  ModelSelection,
-  TeamCommanderMode,
-  TeamEngineeringBaseline,
-  TeamImplementerMode,
-  TeamIsolationMode,
-  TeamNormCard,
-  TeamNormCardCategory,
-  TeamNormCardId,
-  TeamOrchestrationConfig,
-  TeamOrchestrationPreset,
-  TeamOrchestrationStage,
-  TeamPlannerMode,
-  TeamReviewAngleId,
-  TeamReviewerMode,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  ProviderDriverKind,
+  TEAM_REVIEW_ANGLE_IDS,
+  type ModelSelection,
+  type TeamCommanderMode,
+  type TeamEngineeringBaseline,
+  type TeamImplementerMode,
+  type TeamIsolationMode,
+  type TeamNormCard,
+  type TeamNormCardCategory,
+  type TeamNormCardId,
+  type TeamOrchestrationConfig,
+  type TeamOrchestrationModelSelection,
+  type TeamOrchestrationPreset,
+  type TeamOrchestrationProviderModelSelection,
+  type TeamOrchestrationStage,
+  type TeamPlannerMode,
+  type TeamReviewAngleId,
+  type TeamReviewerMode,
 } from "@t3tools/contracts";
-import { TEAM_REVIEW_ANGLE_IDS } from "@t3tools/contracts";
 
 export interface TeamNormCardDefinition {
   readonly id: TeamNormCardId;
@@ -566,7 +570,7 @@ export function normalizeTeamOrchestrationConfig(
       dedupedAngles.push(angle);
     }
   }
-  const normalizedOverrides: Record<string, ModelSelection> = {};
+  const normalizedOverrides: Record<string, TeamOrchestrationModelSelection> = {};
   for (const [angle, selection] of Object.entries(config.reviewer.angleModelOverrides)) {
     if (validAngleSet.has(angle)) {
       normalizedOverrides[angle] = selection;
@@ -585,24 +589,226 @@ export function normalizeTeamOrchestrationConfig(
   };
 }
 
+export function isTeamOrchestrationProviderModelSelection(
+  selection: TeamOrchestrationModelSelection | null | undefined,
+): selection is TeamOrchestrationProviderModelSelection {
+  return selection != null && "scope" in selection && selection.scope === "provider";
+}
+
+/**
+ * Antigravity binds to concrete instances (never auto-routed across accounts), and ACP Registry
+ * hosts distinct third-party agents under one driver kind, so both remain instance-scoped.
+ * All other providers route by `driverKind` and let the server select the best instance by cached quota.
+ */
+export function usesProviderPoolRoutingForDriver(driverKind: string): boolean {
+  return (
+    driverKind !== "antigravity" &&
+    driverKind !== "acpRegistry" &&
+    driverKind !== "openaiCompatible"
+  );
+}
+
+const KNOWN_POOL_DRIVERS: ReadonlyArray<string> = [
+  "codex",
+  "claudeAgent",
+  "cursor",
+  "grok",
+  "opencode",
+  "fx",
+  "kiro",
+  "pi",
+  "muse",
+];
+
+function inferPoolDriverFromInstanceId(
+  instanceId: string,
+  driverByInstanceId?: ReadonlyMap<string, string>,
+): ProviderDriverKind | null {
+  const mapped = driverByInstanceId?.get(instanceId);
+  if (mapped !== undefined) {
+    return usesProviderPoolRoutingForDriver(mapped) ? ProviderDriverKind.make(mapped) : null;
+  }
+  const trimmed = instanceId.trim();
+  for (const driver of KNOWN_POOL_DRIVERS) {
+    if (
+      trimmed === driver ||
+      trimmed.startsWith(`${driver}_`) ||
+      trimmed.startsWith(`${driver}-`)
+    ) {
+      return ProviderDriverKind.make(driver);
+    }
+  }
+  return null;
+}
+
+const DSH_AGENT_ID_PATTERN = /^(?:deepseek-harness|dsh)$/iu;
+const DSH_COMMAND_PATTERN = /(?:^|[\\/])(?:dsh|deepseek-harness)(?:\.(?:exe|cmd|bat))?$/iu;
+const FACTORY_DROID_COMMAND_PATTERN = /(?:^|[\\/])(?:factory-droid|droid)(?:\.(?:exe|cmd|bat))?$/iu;
+
+/**
+ * Resolves a stable pool key for ACP Registry agents (e.g. Factory Droid, DeepSeek Harness)
+ * so multiple instances of the same third-party ACP agent pool together without mixing unrelated agents.
+ */
+export function resolveAcpRegistryProviderGroup(input: {
+  readonly acpRegistryAgentId?: string | null | undefined;
+  readonly usageLimitsGroupId?: string | null | undefined;
+  readonly commandPath?: string | null | undefined;
+  readonly displayName?: string | null | undefined;
+}): string | null {
+  const agentId = input.acpRegistryAgentId?.trim();
+  if (agentId && agentId.length > 0) {
+    if (DSH_AGENT_ID_PATTERN.test(agentId)) {
+      return "acp:deepseek-harness";
+    }
+    return `acp:${agentId}`;
+  }
+  if (input.usageLimitsGroupId === "acpRegistry:factory-droid") {
+    return "acp:factory-droid";
+  }
+  if (input.usageLimitsGroupId === "acpRegistry:deepseek-harness") {
+    return "acp:deepseek-harness";
+  }
+  const commandPath = input.commandPath?.trim();
+  if (commandPath) {
+    if (DSH_COMMAND_PATTERN.test(commandPath)) {
+      return "acp:deepseek-harness";
+    }
+    if (FACTORY_DROID_COMMAND_PATTERN.test(commandPath)) {
+      return "acp:factory-droid";
+    }
+  }
+  const displayName = input.displayName?.trim();
+  if (displayName && /^(?:deepseek\s+harness|dsh)(?:\s+.*)?$/iu.test(displayName)) {
+    return "acp:deepseek-harness";
+  }
+  return null;
+}
+
+export function formatTeamOrchestrationProviderGroupLabel(
+  driverKind: ProviderDriverKind,
+  providerGroup?: string | null,
+): string {
+  if (providerGroup === "acp:factory-droid") {
+    return "Factory Droid";
+  }
+  if (providerGroup === "acp:deepseek-harness") {
+    return "DeepSeek Harness";
+  }
+  if (providerGroup?.startsWith("acp:")) {
+    return providerGroup
+      .slice(4)
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(" ");
+  }
+  return PROVIDER_DISPLAY_NAMES[driverKind] ?? driverKind;
+}
+
+export function toTeamOrchestrationModelSelection(
+  selection: TeamOrchestrationModelSelection | ModelSelection,
+  driverByInstanceId?: ReadonlyMap<string, string>,
+  providerGroupByInstanceId?: ReadonlyMap<string, string>,
+): TeamOrchestrationModelSelection {
+  if (isTeamOrchestrationProviderModelSelection(selection)) {
+    return selection;
+  }
+  const mappedDriver = driverByInstanceId?.get(selection.instanceId);
+  const mappedGroup = providerGroupByInstanceId?.get(selection.instanceId);
+  if (mappedDriver === "acpRegistry" && mappedGroup) {
+    return {
+      scope: "provider",
+      driverKind: ProviderDriverKind.make("acpRegistry"),
+      providerGroup: mappedGroup,
+      model: selection.model,
+      ...(selection.options !== undefined ? { options: [...selection.options] } : {}),
+    };
+  }
+  const poolDriver = inferPoolDriverFromInstanceId(selection.instanceId, driverByInstanceId);
+  if (poolDriver === null) {
+    return selection;
+  }
+  return {
+    scope: "provider",
+    driverKind: poolDriver,
+    model: selection.model,
+    ...(selection.options !== undefined ? { options: [...selection.options] } : {}),
+  };
+}
+
+/** Upgrades legacy non-Antigravity concrete instance bindings to provider-pool routing. */
+export function upgradeLegacyTeamOrchestrationBindings(
+  config: TeamOrchestrationConfig,
+  driverByInstanceId?: ReadonlyMap<string, string>,
+  providerGroupByInstanceId?: ReadonlyMap<string, string>,
+): TeamOrchestrationConfig {
+  const convert = (
+    selection: TeamOrchestrationModelSelection | null,
+  ): TeamOrchestrationModelSelection | null =>
+    selection === null
+      ? null
+      : toTeamOrchestrationModelSelection(selection, driverByInstanceId, providerGroupByInstanceId);
+
+  const nextOverrides: Record<string, TeamOrchestrationModelSelection> = {};
+  for (const [angle, selection] of Object.entries(config.reviewer.angleModelOverrides)) {
+    nextOverrides[angle] = toTeamOrchestrationModelSelection(
+      selection,
+      driverByInstanceId,
+      providerGroupByInstanceId,
+    );
+  }
+
+  return {
+    ...config,
+    planner: {
+      ...config.planner,
+      modelSelection: convert(config.planner.modelSelection),
+      panelModels: config.planner.panelModels.map((selection) =>
+        toTeamOrchestrationModelSelection(selection, driverByInstanceId, providerGroupByInstanceId),
+      ),
+    },
+    implementer: {
+      ...config.implementer,
+      routineModel: convert(config.implementer.routineModel),
+      standardModel: convert(config.implementer.standardModel),
+      complexModel: convert(config.implementer.complexModel),
+    },
+    reviewer: {
+      ...config.reviewer,
+      defaultModel: convert(config.reviewer.defaultModel),
+      angleModelOverrides: nextOverrides,
+    },
+  };
+}
+
 function formatModelSelectionForPrompt(
-  selection: ModelSelection | null | undefined,
+  selection: TeamOrchestrationModelSelection | null | undefined,
   providerLabelByInstanceId?: ReadonlyMap<string, string>,
 ): string {
   if (!selection) {
     return "继承主会话模型";
   }
-  const providerLabel = providerLabelByInstanceId?.get(selection.instanceId);
-  const instancePart =
-    providerLabel && providerLabel !== selection.instanceId
-      ? `${providerLabel} (providerInstanceId: ${JSON.stringify(selection.instanceId)})`
-      : `providerInstanceId: ${JSON.stringify(selection.instanceId)}`;
   const optionsPart =
     selection.options && selection.options.length > 0
       ? `, options: ${JSON.stringify(
           Object.fromEntries(selection.options.map((opt) => [opt.id, opt.value])),
         )}`
       : "";
+  if (isTeamOrchestrationProviderModelSelection(selection)) {
+    const providerLabel = formatTeamOrchestrationProviderGroupLabel(
+      selection.driverKind,
+      selection.providerGroup,
+    );
+    const groupPart = selection.providerGroup
+      ? `, providerGroup: ${JSON.stringify(selection.providerGroup)}`
+      : "";
+    return `${providerLabel} (driverKind: ${JSON.stringify(selection.driverKind)}${groupPart}，不传 providerInstanceId，由服务端按最新缓存用量自动择优实例), model: ${JSON.stringify(selection.model)}${optionsPart}`;
+  }
+  const providerLabel = providerLabelByInstanceId?.get(selection.instanceId);
+  const instancePart =
+    providerLabel && providerLabel !== selection.instanceId
+      ? `${providerLabel} (providerInstanceId: ${JSON.stringify(selection.instanceId)})`
+      : `providerInstanceId: ${JSON.stringify(selection.instanceId)}`;
   return `${instancePart}, model: ${JSON.stringify(selection.model)}${optionsPart}`;
 }
 
@@ -624,12 +830,12 @@ export function inferTeamOrchestrationStageFromRole(
 
 export function collectTeamOrchestrationModelSelections(
   config: TeamOrchestrationConfig | null | undefined,
-): ReadonlyArray<ModelSelection> {
+): ReadonlyArray<TeamOrchestrationModelSelection> {
   if (!config || !config.enabled) {
     return [];
   }
-  const selections: Array<ModelSelection> = [];
-  const push = (selection: ModelSelection | null | undefined) => {
+  const selections: Array<TeamOrchestrationModelSelection> = [];
+  const push = (selection: TeamOrchestrationModelSelection | null | undefined) => {
     if (selection) {
       selections.push(selection);
     }
@@ -728,7 +934,8 @@ export function compileTeamOrchestrationInstructions(
   const sections: Array<string> = [
     "<t3_code_team_orchestration>",
     "本会话已开启团队编排配置。你（主会话）担任【指挥官】，请严格按以下阶段顺序、模型绑定与规范卡片推进；需要委派子代理时使用 `delegate_task` 并传入对应的 `target`、`isolation`、`orchestrationStage`（及 `reviewAngle`）。",
-    "【抗压缩保留】若会话中途触发上下文压缩/摘要，必须在摘要中完整保留本段团队编排的阶段模式、各档位模型绑定（`providerInstanceId`/`model`/`options`）与工程底线；如在长任务中遗忘或不确定配置，随时调用 `orchestrator_capabilities` 即可从返回值的 `teamOrchestration` 字段重新读取完整编排指令。",
+    "【路由约定】绑定项若标注 `providerInstanceId`（如 Antigravity），派遣时传该精确 `providerInstanceId`；若标注 `driverKind`（非 Antigravity 提供商池），派遣时**只传 `driverKind`、`model`、`options`，不要传 `providerInstanceId`**，由服务端按最近缓存用量自动路由到续航最优实例。",
+    "【抗压缩保留】若会话中途触发上下文压缩/摘要，必须在摘要中完整保留本段团队编排的阶段模式、各档位模型绑定（`providerInstanceId`/`driverKind`/`model`/`options`）与工程底线；如在长任务中遗忘或不确定配置，随时调用 `orchestrator_capabilities` 即可从返回值的 `teamOrchestration` 字段重新读取完整编排指令。",
   ];
 
   // Stage 1: Commander
@@ -1048,6 +1255,127 @@ function collectActiveTeamNormCardIds(
   if (config.baseline.realEvidence) ids.push("baseline.real-evidence");
   if (config.baseline.separateReview) ids.push("baseline.separate-review");
   return [...new Set(ids)];
+}
+
+export function isAntigravityProviderInstance(
+  instanceId: string,
+  driverByInstanceId?: ReadonlyMap<string, string>,
+): boolean {
+  const mappedDriver = driverByInstanceId?.get(instanceId);
+  if (mappedDriver !== undefined) {
+    return mappedDriver === "antigravity";
+  }
+  const normalized = instanceId.trim().toLowerCase();
+  return (
+    normalized === "antigravity" ||
+    normalized.startsWith("antigravity_") ||
+    normalized.startsWith("antigravity-")
+  );
+}
+
+function isAntigravityTeamOrchestrationBinding(
+  selection: TeamOrchestrationModelSelection | null | undefined,
+  driverByInstanceId?: ReadonlyMap<string, string>,
+): boolean {
+  if (!selection) {
+    return false;
+  }
+  if (isTeamOrchestrationProviderModelSelection(selection)) {
+    return selection.driverKind === "antigravity";
+  }
+  return isAntigravityProviderInstance(selection.instanceId, driverByInstanceId);
+}
+
+export function findAntigravityTeamOrchestrationBindings(
+  config: TeamOrchestrationConfig,
+  driverByInstanceId?: ReadonlyMap<string, string>,
+): ReadonlyArray<string> {
+  const slots: Array<string> = [];
+  const isAg = (selection: TeamOrchestrationModelSelection | null): boolean =>
+    isAntigravityTeamOrchestrationBinding(selection, driverByInstanceId);
+
+  if (isAg(config.planner.modelSelection)) {
+    slots.push("方案官模型");
+  }
+  config.planner.panelModels.forEach((selection, index) => {
+    if (isAg(selection)) {
+      slots.push(`方案官候选方案 #${index + 1}`);
+    }
+  });
+  if (isAg(config.implementer.routineModel)) {
+    slots.push("执行官（常规/机械）");
+  }
+  if (isAg(config.implementer.standardModel)) {
+    slots.push("执行官（核心功能）");
+  }
+  if (isAg(config.implementer.complexModel)) {
+    slots.push("执行官（复杂攻坚）");
+  }
+  if (isAg(config.reviewer.defaultModel)) {
+    slots.push("审核官默认模型");
+  }
+  for (const angleId of Object.keys(
+    config.reviewer.angleModelOverrides,
+  ) as Array<TeamReviewAngleId>) {
+    const selection = config.reviewer.angleModelOverrides[angleId];
+    if (selection && isAg(selection)) {
+      const meta = TEAM_REVIEW_ANGLE_BY_ID[angleId];
+      slots.push(`审核维度（${meta ? meta.shortLabel : angleId}）`);
+    }
+  }
+  return slots;
+}
+
+export function stripAntigravityTeamOrchestrationBindings(
+  config: TeamOrchestrationConfig,
+  driverByInstanceId?: ReadonlyMap<string, string>,
+): {
+  readonly config: TeamOrchestrationConfig;
+  readonly removedSlots: ReadonlyArray<string>;
+} {
+  const removedSlots = findAntigravityTeamOrchestrationBindings(config, driverByInstanceId);
+  if (removedSlots.length === 0) {
+    return { config, removedSlots };
+  }
+  const keepIfAllowed = (
+    selection: TeamOrchestrationModelSelection | null,
+  ): TeamOrchestrationModelSelection | null =>
+    isAntigravityTeamOrchestrationBinding(selection, driverByInstanceId) ? null : selection;
+
+  const nextOverrides: Partial<Record<TeamReviewAngleId, TeamOrchestrationModelSelection>> = {};
+  for (const angleId of Object.keys(
+    config.reviewer.angleModelOverrides,
+  ) as Array<TeamReviewAngleId>) {
+    const selection = config.reviewer.angleModelOverrides[angleId];
+    if (selection && !isAntigravityTeamOrchestrationBinding(selection, driverByInstanceId)) {
+      nextOverrides[angleId] = selection;
+    }
+  }
+
+  return {
+    removedSlots,
+    config: {
+      ...config,
+      planner: {
+        ...config.planner,
+        modelSelection: keepIfAllowed(config.planner.modelSelection),
+        panelModels: config.planner.panelModels.filter(
+          (selection) => !isAntigravityTeamOrchestrationBinding(selection, driverByInstanceId),
+        ),
+      },
+      implementer: {
+        ...config.implementer,
+        routineModel: keepIfAllowed(config.implementer.routineModel),
+        standardModel: keepIfAllowed(config.implementer.standardModel),
+        complexModel: keepIfAllowed(config.implementer.complexModel),
+      },
+      reviewer: {
+        ...config.reviewer,
+        defaultModel: keepIfAllowed(config.reviewer.defaultModel),
+        angleModelOverrides: nextOverrides,
+      },
+    },
+  };
 }
 
 export function buildTeamOrchestrationRetroPrompt(input: {

@@ -208,4 +208,41 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       fallbackCodex,
     );
   });
+
+  it("hydrates cached usageLimits for authenticated providers and drops them when unauthenticated", () => {
+    const usageLimits = {
+      checkedAt: "2026-04-10T12:00:00.000Z",
+      windows: [
+        {
+          id: "primary",
+          kind: "session" as const,
+          label: "5h",
+          usedPercent: 25,
+          resetsAt: "2026-04-10T17:00:00.000Z",
+        },
+        {
+          id: "secondary",
+          kind: "weekly" as const,
+          label: "Weekly",
+          usedPercent: 15,
+          resetsAt: "2026-04-17T00:00:00.000Z",
+        },
+      ],
+    };
+    const fallbackCodex = makeProvider(CODEX_DRIVER);
+    const hydrated = hydrateCachedProvider({
+      cachedProvider: makeProvider(CODEX_DRIVER, { usageLimits }),
+      fallbackProvider: fallbackCodex,
+    });
+    assert.deepStrictEqual(hydrated.usageLimits, usageLimits);
+
+    const hydratedUnauth = hydrateCachedProvider({
+      cachedProvider: makeProvider(CODEX_DRIVER, {
+        auth: { status: "unauthenticated" },
+        usageLimits,
+      }),
+      fallbackProvider: fallbackCodex,
+    });
+    assert.isUndefined(hydratedUnauth.usageLimits);
+  });
 });

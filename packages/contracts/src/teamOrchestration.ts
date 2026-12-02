@@ -1,6 +1,24 @@
 import * as Schema from "effect/Schema";
 import { IsoDateTime, ProjectId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import { ProviderOptionSelections } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProviderDriverKind } from "./providerInstance.ts";
+
+export const TeamOrchestrationProviderModelSelection = Schema.Struct({
+  scope: Schema.Literal("provider"),
+  driverKind: ProviderDriverKind,
+  providerGroup: Schema.optionalKey(TrimmedNonEmptyString),
+  model: TrimmedNonEmptyString,
+  options: Schema.optionalKey(ProviderOptionSelections),
+});
+export type TeamOrchestrationProviderModelSelection =
+  typeof TeamOrchestrationProviderModelSelection.Type;
+
+export const TeamOrchestrationModelSelection = Schema.Union([
+  TeamOrchestrationProviderModelSelection,
+  ModelSelection,
+]);
+export type TeamOrchestrationModelSelection = typeof TeamOrchestrationModelSelection.Type;
 
 export const TeamCommanderMode = Schema.Literals(["interview", "grill", "autonomous"]);
 export type TeamCommanderMode = typeof TeamCommanderMode.Type;
@@ -52,25 +70,25 @@ export type TeamEngineeringBaseline = typeof TeamEngineeringBaseline.Type;
 
 export const TeamPlannerConfig = Schema.Struct({
   mode: TeamPlannerMode,
-  modelSelection: Schema.NullOr(ModelSelection),
-  panelModels: Schema.Array(ModelSelection),
+  modelSelection: Schema.NullOr(TeamOrchestrationModelSelection),
+  panelModels: Schema.Array(TeamOrchestrationModelSelection),
 });
 export type TeamPlannerConfig = typeof TeamPlannerConfig.Type;
 
 export const TeamImplementerConfig = Schema.Struct({
   mode: TeamImplementerMode,
   isolation: TeamIsolationMode,
-  routineModel: Schema.NullOr(ModelSelection),
-  standardModel: Schema.NullOr(ModelSelection),
-  complexModel: Schema.NullOr(ModelSelection),
+  routineModel: Schema.NullOr(TeamOrchestrationModelSelection),
+  standardModel: Schema.NullOr(TeamOrchestrationModelSelection),
+  complexModel: Schema.NullOr(TeamOrchestrationModelSelection),
 });
 export type TeamImplementerConfig = typeof TeamImplementerConfig.Type;
 
 export const TeamReviewerConfig = Schema.Struct({
   mode: TeamReviewerMode,
-  defaultModel: Schema.NullOr(ModelSelection),
+  defaultModel: Schema.NullOr(TeamOrchestrationModelSelection),
   angles: Schema.Array(TeamReviewAngleId),
-  angleModelOverrides: Schema.Record(Schema.String, ModelSelection),
+  angleModelOverrides: Schema.Record(Schema.String, TeamOrchestrationModelSelection),
 });
 export type TeamReviewerConfig = typeof TeamReviewerConfig.Type;
 
