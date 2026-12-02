@@ -48,11 +48,13 @@ import {
   CircleDotDashedIcon,
   ClockIcon,
   GitBranchIcon,
+  HourglassIcon,
   MessageCircleQuestionIcon,
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
   SquarePenIcon,
+  TargetIcon,
   TerminalIcon,
   Undo2Icon,
   UserRoundIcon,
@@ -558,13 +560,40 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
 
 const TOP_STATUS_ICONS = {
   working: CircleDashedIcon,
+  goal: TargetIcon,
   waiting: CircleDotDashedIcon,
   input: MessageCircleQuestionIcon,
   request: UserRoundIcon,
   approval: ShieldQuestionIcon,
+  limited: HourglassIcon,
   failed: CircleAlertIcon,
   done: CircleCheckIcon,
   woke: AlarmClockIcon,
+} as const;
+
+const TOP_STATUS_PILL_BASE =
+  "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium leading-none ring-1 ring-inset";
+
+const TOP_STATUS_STYLES = {
+  working:
+    "text-sky-600 dark:text-sky-400 bg-sky-500/10 dark:bg-sky-400/15 ring-sky-500/25 dark:ring-sky-400/30",
+  preparing:
+    "text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 dark:bg-cyan-400/15 ring-cyan-500/25 dark:ring-cyan-400/30",
+  goal: "text-blue-600 dark:text-blue-400 bg-blue-500/10 dark:bg-blue-400/15 ring-blue-500/25 dark:ring-blue-400/30",
+  waiting:
+    "text-teal-600 dark:text-teal-400 bg-teal-500/10 dark:bg-teal-400/15 ring-teal-500/25 dark:ring-teal-400/30",
+  input:
+    "text-violet-600 dark:text-violet-400 bg-violet-500/10 dark:bg-violet-400/15 ring-violet-500/25 dark:ring-violet-400/30",
+  approval:
+    "text-amber-600 dark:text-amber-400 bg-amber-500/12 dark:bg-amber-400/15 ring-amber-500/28 dark:ring-amber-400/30",
+  limited:
+    "text-orange-600 dark:text-orange-400 bg-orange-500/10 dark:bg-orange-400/15 ring-orange-500/25 dark:ring-orange-400/30",
+  woke: "text-woke-foreground bg-woke/10 dark:bg-woke/15 ring-woke/25 dark:ring-woke/30",
+  request:
+    "text-fuchsia-600 dark:text-fuchsia-400 bg-fuchsia-500/10 dark:bg-fuchsia-400/15 ring-fuchsia-500/25 dark:ring-fuchsia-400/30",
+  failed:
+    "text-red-600 dark:text-red-400 bg-red-500/10 dark:bg-red-400/15 ring-red-500/25 dark:ring-red-400/30",
+  done: "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 dark:bg-emerald-400/15 ring-emerald-500/25 dark:ring-emerald-400/30",
 } as const;
 
 function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: string }) {
@@ -781,66 +810,73 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     isSelected,
   });
   const topStatus =
-    status === "preparing" || status === "working"
+    status === "preparing"
       ? {
-          label:
-            status === "preparing"
-              ? gt("Setting up")
-              : thread.goal?.status === "active"
-                ? gt("Goal", { $context: "thread status: working on a goal" })
-                : gt("Working", { $context: "thread status" }),
+          label: gt("Setting up"),
           icon: "working" as const,
-          className: "text-info-foreground",
+          className: TOP_STATUS_STYLES.preparing,
         }
-      : status === "waiting"
-        ? {
-            label: gt("Waiting", { $context: "thread status" }),
-            icon: "waiting" as const,
-            className: "text-muted-foreground",
-          }
-        : status === "approval"
+      : status === "working"
+        ? thread.goal?.status === "active"
           ? {
-              label: gt("Approval", { $context: "thread status: needs approval" }),
-              icon: "approval" as const,
-              className: "text-warning-foreground",
+              label: gt("Goal", { $context: "thread status: working on a goal" }),
+              icon: "goal" as const,
+              className: TOP_STATUS_STYLES.goal,
             }
-          : status === "input"
+          : {
+              label: gt("Working", { $context: "thread status" }),
+              icon: "working" as const,
+              className: TOP_STATUS_STYLES.working,
+            }
+        : status === "waiting"
+          ? {
+              label: gt("Waiting", { $context: "thread status" }),
+              icon: "waiting" as const,
+              className: TOP_STATUS_STYLES.waiting,
+            }
+          : status === "approval"
             ? {
-                label: gt("Input", { $context: "thread status: needs user input" }),
-                icon: "input" as const,
-                className: "text-indigo-600 dark:text-indigo-300",
+                label: gt("Approval", { $context: "thread status: needs approval" }),
+                icon: "approval" as const,
+                className: TOP_STATUS_STYLES.approval,
               }
-            : status === "request"
+            : status === "input"
               ? {
-                  label: gt("Request", { $context: "thread status: guest request" }),
-                  icon: "request" as const,
-                  className: "text-guest-foreground",
+                  label: gt("Input", { $context: "thread status: needs user input" }),
+                  icon: "input" as const,
+                  className: TOP_STATUS_STYLES.input,
                 }
-              : status === "limited"
+              : status === "request"
                 ? {
-                    label: gt("Limited", { $context: "thread status: usage limited" }),
-                    icon: "failed" as const,
-                    className: "text-warning-foreground",
+                    label: gt("Request", { $context: "thread status: guest request" }),
+                    icon: "request" as const,
+                    className: TOP_STATUS_STYLES.request,
                   }
-                : status === "failed"
+                : status === "limited"
                   ? {
-                      label: gt("Failed", { $context: "thread status" }),
-                      icon: "failed" as const,
-                      className: "text-error-foreground",
+                      label: gt("Limited", { $context: "thread status: usage limited" }),
+                      icon: "limited" as const,
+                      className: TOP_STATUS_STYLES.limited,
                     }
-                  : isWoke
+                  : status === "failed"
                     ? {
-                        label: gt("Woke", { $context: "thread status: woke from snooze" }),
-                        icon: "woke" as const,
-                        className: "text-warning-foreground",
+                        label: gt("Failed", { $context: "thread status" }),
+                        icon: "failed" as const,
+                        className: TOP_STATUS_STYLES.failed,
                       }
-                    : isUnread
+                    : isWoke
                       ? {
-                          label: gt("Done", { $context: "thread status" }),
-                          icon: "done" as const,
-                          className: "text-success-foreground",
+                          label: gt("Woke", { $context: "thread status: woke from snooze" }),
+                          icon: "woke" as const,
+                          className: TOP_STATUS_STYLES.woke,
                         }
-                      : null;
+                      : isUnread
+                        ? {
+                            label: gt("Done", { $context: "thread status" }),
+                            icon: "done" as const,
+                            className: TOP_STATUS_STYLES.done,
+                          }
+                        : null;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1421,9 +1457,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                               type="button"
                               aria-label={gt("Dismiss Woke notification")}
                               onClick={handleAcknowledgeWokeClick}
-                              className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-warning-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                              className={cn(
+                                TOP_STATUS_PILL_BASE,
+                                TOP_STATUS_STYLES.woke,
+                                "cursor-pointer text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                              )}
                             >
-                              <AlarmClockIcon aria-hidden className="size-3" />
+                              <AlarmClockIcon aria-hidden className="size-3 shrink-0" />
                               <span role="status">
                                 <T context="thread status: woke from snooze">Woke</T>
                               </span>
@@ -1436,12 +1476,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       </Tooltip>
                     ) : inFolder && topStatus ? (
                       // Folder rows have no status line, so the status takes the time slot.
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1 text-xs font-medium",
-                          topStatus.className,
-                        )}
-                      >
+                      <span className={cn(TOP_STATUS_PILL_BASE, "text-xs", topStatus.className)}>
                         <TopStatusIcon icon={topStatus.icon} className="size-3" />
                         {topStatus.label}
                       </span>
@@ -1616,11 +1651,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                                 aria-label={gt("Dismiss Woke notification")}
                                 onClick={handleAcknowledgeWokeClick}
                                 className={cn(
-                                  "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                  TOP_STATUS_PILL_BASE,
+                                  "cursor-pointer outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                                   topStatus.className,
                                 )}
                               >
-                                <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
+                                <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
                                 <span role="status">{topStatus.label}</span>
                               </button>
                             }
@@ -1630,26 +1666,21 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                           </TooltipPopup>
                         </Tooltip>
                       ) : (
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 font-medium",
-                            topStatus.className,
-                          )}
-                        >
-                          <TopStatusIcon icon={topStatus.icon} className="size-4" />
+                        <span className={cn(TOP_STATUS_PILL_BASE, topStatus.className)}>
+                          <TopStatusIcon icon={topStatus.icon} className="size-3.5" />
                           {/* Not a live region: a collapsed sidebar is inert, so
                             BackgroundThreadAnnouncer and the open thread's
                             timeline speak status changes instead. */}
                           {topStatus.label}
                           {status === "preparing" || status === "working" ? (
-                            <span aria-hidden>
+                            <span aria-hidden className="opacity-80">
                               <WorkingDuration
                                 environmentId={thread.environmentId}
                                 startedAt={resolveWorkingStartedAt(thread)}
                               />
                             </span>
                           ) : status === "waiting" ? (
-                            <span aria-hidden>
+                            <span aria-hidden className="opacity-80">
                               <WorkingDuration
                                 environmentId={thread.environmentId}
                                 startedAt={thread.latestRun?.completedAt ?? null}

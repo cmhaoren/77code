@@ -513,8 +513,8 @@ describe("resolveThreadStatusPill", () => {
       }),
     ).toMatchObject({
       label: "Waiting",
-      colorClass: "text-sidebar-muted-foreground",
-      dotClass: "bg-sidebar-muted-foreground",
+      colorClass: "text-teal-600 dark:text-teal-400",
+      dotClass: "bg-teal-500 dark:bg-teal-400",
       pulse: false,
     });
   });

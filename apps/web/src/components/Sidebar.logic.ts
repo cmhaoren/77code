@@ -1277,8 +1277,8 @@ export function resolveThreadStatusPill(input: {
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
     return {
       label: msg("Awaiting Input"),
-      colorClass: "text-indigo-600 dark:text-indigo-300/90",
-      dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
+      colorClass: "text-violet-600 dark:text-violet-400",
+      dotClass: "bg-violet-500 dark:bg-violet-400",
       pulse: false,
     };
   }
@@ -1286,8 +1286,8 @@ export function resolveThreadStatusPill(input: {
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
     return {
       label: msg("Guest Request"),
-      colorClass: "text-guest-foreground",
-      dotClass: "bg-guest",
+      colorClass: "text-fuchsia-600 dark:text-fuchsia-400",
+      dotClass: "bg-fuchsia-500 dark:bg-fuchsia-400",
       pulse: false,
     };
   }
@@ -1298,8 +1298,8 @@ export function resolveThreadStatusPill(input: {
   ) {
     return {
       label: msg("Working"),
-      colorClass: "text-sky-600 dark:text-sky-300/80",
-      dotClass: "bg-sky-500 dark:bg-sky-300/80",
+      colorClass: "text-sky-600 dark:text-sky-400",
+      dotClass: "bg-sky-500 dark:bg-sky-400",
       pulse: true,
     };
   }
@@ -1311,16 +1311,16 @@ export function resolveThreadStatusPill(input: {
   ) {
     return {
       label: msg("Connecting"),
-      colorClass: "text-sky-600 dark:text-sky-300/80",
-      dotClass: "bg-sky-500 dark:bg-sky-300/80",
+      colorClass: "text-cyan-600 dark:text-cyan-400",
+      dotClass: "bg-cyan-500 dark:bg-cyan-400",
       pulse: true,
     };
   }
 
   const waiting = {
     label: msg("Waiting"),
-    colorClass: "text-sidebar-muted-foreground",
-    dotClass: "bg-sidebar-muted-foreground",
+    colorClass: "text-teal-600 dark:text-teal-400",
+    dotClass: "bg-teal-500 dark:bg-teal-400",
     pulse: false,
   };
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) return waiting;

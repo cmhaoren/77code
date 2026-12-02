@@ -2,6 +2,13 @@
 @layer theme, base, clerk, components, utilities;
 @import "tailwindcss";
 
+/* Resizing changes this value every frame. Only width consumers opt into inheriting it. */
+@property --resizable-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 @custom-variant dark (&:is(.dark, .dark *));
 @custom-variant light (&:not(.dark, .dark *));
 /* Window Controls Overlay: active when Electron exposes native titlebar control geometry. */
@@ -251,6 +258,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
   --color-guest-surface: var(--guest-surface);
+  --color-woke: var(--woke);
+  --color-woke-foreground: var(--woke-foreground);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-ring: var(--ring);
   --color-input: var(--contrast-input);
@@ -1160,6 +1169,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --guest: var(--color-fuchsia-500);
   --guest-foreground: var(--color-fuchsia-600);
   --guest-surface: color-mix(in srgb, var(--guest) 14%, var(--message-surface));
+  /* Sidebar Woke status (thread woke from snooze). */
+  --woke: var(--color-rose-500);
+  --woke-foreground: var(--color-rose-600);
   --success: var(--color-emerald-500);
   --success-foreground: var(--color-emerald-700);
   --warning: var(--color-amber-500);
@@ -1214,6 +1226,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --input: --alpha(var(--color-white) / 11%);
     --info-foreground: var(--color-blue-400);
     --guest-foreground: var(--color-fuchsia-300);
+    --woke: var(--color-rose-400);
+    --woke-foreground: var(--color-rose-400);
     --success-foreground: var(--color-emerald-400);
     --warning-foreground: var(--color-amber-400);
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
@@ -2680,4 +2694,176 @@ code {
 
 .messages-timeline-scroll:focus-visible {
   outline: none;
+}
+
+/* Game-feel 3D card summon above the composer model pill after switching models.
+   GPU-composited (transform + opacity only) and unmounted on animation end. */
+@keyframes mascot-summon-card {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 34px, 0) scale(0.26) rotateY(-540deg) rotateZ(-12deg);
+  }
+  12% {
+    opacity: 1;
+  }
+  27% {
+    opacity: 1;
+    transform: translate3d(0, -10px, 0) scale(1.1) rotateY(16deg) rotateZ(2.5deg);
+  }
+  37% {
+    opacity: 1;
+    transform: translate3d(0, 2px, 0) scale(0.97) rotateY(-5deg) rotateZ(-1deg);
+  }
+  45% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotateY(0deg) rotateZ(0deg);
+  }
+  78% {
+    opacity: 1;
+    transform: translate3d(0, -4px, 0) scale(1.01) rotateY(0deg) rotateZ(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -20px, 0) scale(0.8) rotateY(95deg) rotateZ(4deg);
+  }
+}
+
+@keyframes mascot-summon-ring {
+  0% {
+    opacity: 0.9;
+    transform: translate(-50%, 0) scale(0.28) rotate(0deg);
+  }
+  55% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(1.75) rotate(135deg);
+  }
+}
+
+@keyframes mascot-summon-shine {
+  0% {
+    opacity: 0;
+    transform: translateX(-160%) skewX(-24deg);
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(220%) skewX(-24deg);
+  }
+}
+
+@keyframes mascot-summon-sparkle {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0) rotate(0deg);
+  }
+  24% {
+    opacity: 1;
+    transform: translate3d(calc(var(--sx) * 0.55), calc(var(--sy) * 0.55), 0) scale(1.15)
+      rotate(90deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--sx), var(--sy), 0) scale(0.2) rotate(200deg);
+  }
+}
+
+@keyframes mascot-summon-badge {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.75);
+  }
+  55% {
+    opacity: 1;
+    transform: translate(-50%, -1px) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.mascot-summon-stage {
+  z-index: 140;
+  perspective: 720px;
+}
+
+.mascot-summon-card {
+  width: 5.75rem;
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+  animation: mascot-summon-card 1850ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.mascot-summon-frame {
+  border: 2px solid var(--mascot-accent);
+  box-shadow:
+    0 12px 28px -6px color-mix(in srgb, var(--mascot-accent) 52%, rgba(0, 0, 0, 0.45)),
+    0 0 18px color-mix(in srgb, var(--mascot-accent) 38%, transparent);
+}
+
+.mascot-summon-ring {
+  position: absolute;
+  left: 50%;
+  bottom: 0.75rem;
+  width: 4.5rem;
+  height: 4.5rem;
+  border-radius: 9999px;
+  border: 2px dashed color-mix(in srgb, var(--mascot-accent) 85%, white);
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--mascot-accent) 60%, transparent),
+    inset 0 0 12px color-mix(in srgb, var(--mascot-accent) 35%, transparent);
+  will-change: transform, opacity;
+  animation: mascot-summon-ring 560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.mascot-summon-shine {
+  position: absolute;
+  inset: -10% -30%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 32%,
+    rgba(255, 255, 255, 0.72) 50%,
+    rgba(255, 255, 255, 0.08) 68%,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+  animation: mascot-summon-shine 520ms ease-out 260ms both;
+}
+
+.mascot-summon-sparkle {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  color: var(--mascot-accent);
+  filter: drop-shadow(0 0 6px var(--mascot-accent));
+  will-change: transform, opacity;
+  animation: mascot-summon-sparkle 680ms cubic-bezier(0.16, 1, 0.3, 1) var(--sdelay, 0ms) both;
+}
+
+.mascot-summon-badge {
+  position: absolute;
+  left: 50%;
+  bottom: -0.55rem;
+  border: 1px solid color-mix(in srgb, var(--mascot-accent) 80%, white);
+  background: color-mix(in srgb, #0f1117 86%, var(--mascot-accent));
+  color: var(--mascot-accent-soft);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--mascot-accent) 40%, rgba(0, 0, 0, 0.5));
+  animation: mascot-summon-badge 280ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot-summon-card {
+    animation: pending-question-enter 220ms ease-out forwards;
+  }
+  .mascot-summon-ring,
+  .mascot-summon-shine,
+  .mascot-summon-sparkle {
+    display: none;
+  }
 }
