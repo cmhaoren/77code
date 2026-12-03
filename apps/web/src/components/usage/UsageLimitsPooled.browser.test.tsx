@@ -182,8 +182,21 @@ describe("UsageLimitsPooled grouped limits", () => {
         },
       ],
     ]);
+    const refreshCalls: Array<{
+      readonly groupId: string;
+      readonly targets: ReadonlyArray<{
+        readonly environmentId: string;
+        readonly instanceId: string;
+      }>;
+    }> = [];
     await using screen = await render(
-      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+      <UsageLimitsPooled
+        presentations={presentations}
+        now={Date.parse(checkedAt)}
+        onRefreshGroup={(groupId, targets) => {
+          refreshCalls.push({ groupId, targets });
+        }}
+      />,
     );
 
     for (const name of ["Cursor", "Antigravity", "Factory Droid"]) {
@@ -208,6 +221,21 @@ describe("UsageLimitsPooled grouped limits", () => {
     ]) {
       await expect.element(screen.getByText(label, { exact: true })).toBeVisible();
     }
+
+    // Antigravity keeps instances side-by-side in one card with a per-instance refresh button above each column.
+    const agyColumnHeaders = screen.container.querySelectorAll(
+      '[data-slot="antigravity-instance-column-header"]',
+    );
+    expect(agyColumnHeaders).toHaveLength(2);
+    await screen
+      .getByRole("button", { name: "Refresh Antigravity Personal provider status" })
+      .click();
+    expect(refreshCalls).toEqual([
+      {
+        groupId: "antigravity:desk:antigravity_personal",
+        targets: [{ environmentId: "desk", instanceId: "antigravity_personal" }],
+      },
+    ]);
 
     // Every pooled instance keeps a visible segment bar at the desktop width.
     const segments = screen.container.querySelectorAll<HTMLElement>(

@@ -4,10 +4,13 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 
+import { mergeProviderSnapshot } from "./ProviderRegistry.ts";
 import { hydrateCachedProvider, isCachedProviderCorrelated } from "./providerStatusCache.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
@@ -30,6 +33,34 @@ const makeProvider = (
   skills: [],
   ...overrides,
 });
+
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+// Factory Droid instances W1/W2/W3 all run through the ACP registry driver.
+const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
+
+const usageWindow = (id: string, usedPercent: number): ServerProviderUsageWindow => ({
+  id,
+  kind: "session",
+  label: id,
+  usedPercent,
+});
+
+const usableUsageLimits: ServerProviderUsageLimits = {
+  checkedAt: "2026-04-10T12:00:00.000Z",
+  windows: [usageWindow("five-hour", 25), usageWindow("weekly", 10)],
+};
+
+const probeFailedUsageLimits: ServerProviderUsageLimits = {
+  checkedAt: "2026-04-11T00:00:00.000Z",
+  windows: [],
+  unavailable: { reason: "probeFailed" },
+};
+
+const unsupportedUsageLimits: ServerProviderUsageLimits = {
+  checkedAt: "2026-04-11T00:00:00.000Z",
+  windows: [],
+  unavailable: { reason: "unsupported" },
+};
 
 it.layer(NodeServices.layer)("providerStatusCache", (it) => {
   it("hydrates cached provider status while preserving current settings-derived models", () => {
@@ -244,5 +275,114 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       fallbackProvider: fallbackCodex,
     });
     assert.isUndefined(hydratedUnauth.usageLimits);
+  });
+
+  describe("last good usage limits", () => {
+    it("keeps hydrated Antigravity limits through a usage-less health check", () => {
+      const hydrated = hydrateCachedProvider({
+        cachedProvider: makeProvider(ANTIGRAVITY_DRIVER, {
+          auth: { status: "authenticated", type: "oauth-personal", email: "me@example.com" },
+          usageLimits: usableUsageLimits,
+        }),
+        fallbackProvider: makeProvider(ANTIGRAVITY_DRIVER, {
+          status: "warning",
+          auth: { status: "unknown" },
+        }),
+      });
+      assert.deepStrictEqual(hydrated.usageLimits, usableUsageLimits);
+
+      const restartHealthCheck = makeProvider(ANTIGRAVITY_DRIVER, {
+        status: "warning",
+        auth: { status: "unknown" },
+        checkedAt: "2026-04-11T00:00:00.000Z",
+      });
+      assert.equal("usageLimits" in restartHealthCheck, false);
+      assert.deepStrictEqual(
+        mergeProviderSnapshot(hydrated, restartHealthCheck).usageLimits,
+        usableUsageLimits,
+      );
+    });
+
+    it("drops Antigravity limits after sign-out or an account switch", () => {
+      const previous = makeProvider(ANTIGRAVITY_DRIVER, {
+        auth: { status: "authenticated", type: "oauth-personal", email: "me@example.com" },
+        usageLimits: usableUsageLimits,
+      });
+
+      const signedOut = makeProvider(ANTIGRAVITY_DRIVER, {
+        status: "warning",
+        auth: { status: "unauthenticated" },
+        usageLimits: undefined,
+      });
+      const afterSignOut = mergeProviderSnapshot(previous, signedOut);
+      assert.isUndefined(afterSignOut.usageLimits);
+      assert.equal("usageLimits" in afterSignOut, false);
+
+      const switchedAccount = makeProvider(ANTIGRAVITY_DRIVER, {
+        auth: { status: "authenticated", type: "oauth-personal", email: "other@example.com" },
+      });
+      assert.isUndefined(mergeProviderSnapshot(previous, switchedAccount).usageLimits);
+    });
+
+    it("keeps Factory Droid limits through a transient failure and adopts replacements", () => {
+      const instanceId = ProviderInstanceId.make("W1");
+      const previous = makeProvider(ACP_REGISTRY_DRIVER, {
+        instanceId,
+        displayName: "Factory Droid W1",
+        auth: { status: "authenticated", email: "me@example.com" },
+        usageLimits: usableUsageLimits,
+      });
+      const nextBase = makeProvider(ACP_REGISTRY_DRIVER, {
+        instanceId,
+        displayName: "Factory Droid W1",
+        auth: { status: "authenticated", email: "me@example.com" },
+      });
+
+      assert.deepStrictEqual(
+        mergeProviderSnapshot(previous, { ...nextBase, usageLimits: probeFailedUsageLimits })
+          .usageLimits,
+        usableUsageLimits,
+      );
+      assert.deepStrictEqual(
+        mergeProviderSnapshot(previous, { ...nextBase, usageLimits: unsupportedUsageLimits })
+          .usageLimits,
+        unsupportedUsageLimits,
+      );
+
+      const freshUsageLimits: ServerProviderUsageLimits = {
+        checkedAt: "2026-04-12T00:00:00.000Z",
+        windows: [usageWindow("five-hour", 80)],
+      };
+      assert.deepStrictEqual(
+        mergeProviderSnapshot(previous, { ...nextBase, usageLimits: freshUsageLimits }).usageLimits,
+        freshUsageLimits,
+      );
+    });
+
+    it("ignores cached empty probe failures while hydrating usable limits", () => {
+      const instanceId = ProviderInstanceId.make("W2");
+      const fallbackProvider = makeProvider(ACP_REGISTRY_DRIVER, { instanceId });
+
+      assert.deepStrictEqual(
+        hydrateCachedProvider({
+          cachedProvider: makeProvider(ACP_REGISTRY_DRIVER, {
+            instanceId,
+            usageLimits: usableUsageLimits,
+          }),
+          fallbackProvider,
+        }).usageLimits,
+        usableUsageLimits,
+      );
+
+      const hydratedFailed = hydrateCachedProvider({
+        cachedProvider: makeProvider(ACP_REGISTRY_DRIVER, {
+          instanceId,
+          usageLimits: probeFailedUsageLimits,
+        }),
+        fallbackProvider,
+      });
+      assert.isUndefined(hydratedFailed.usageLimits);
+      assert.equal("usageLimits" in hydratedFailed, false);
+    });
   });
 });

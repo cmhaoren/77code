@@ -2,6 +2,7 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
   ServerProvider as ServerProviderSchema,
+  type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Effect from "effect/Effect";
@@ -61,6 +62,17 @@ export const isCachedProviderCorrelated = (input: {
   input.cachedProvider.instanceId === input.fallbackProvider.instanceId &&
   input.cachedProvider.driver === input.fallbackProvider.driver;
 
+/** A probe failure with no bars is a transient error, not a quota snapshot worth restoring. */
+const hasHydratableUsageLimits = (
+  provider: ServerProvider,
+): provider is ServerProvider & { readonly usageLimits: ServerProviderUsageLimits } => {
+  const usageLimits = provider.usageLimits;
+  return (
+    usageLimits !== undefined &&
+    !(usageLimits.unavailable?.reason === "probeFailed" && usageLimits.windows.length === 0)
+  );
+};
+
 export const hydrateCachedProvider = (input: {
   readonly cachedProvider: ServerProvider;
   readonly fallbackProvider: ServerProvider;
@@ -87,8 +99,8 @@ export const hydrateCachedProvider = (input: {
     checkedAt: input.cachedProvider.checkedAt,
     slashCommands: input.cachedProvider.slashCommands,
     skills: input.cachedProvider.skills,
-    ...(input.cachedProvider.usageLimits !== undefined &&
-    input.cachedProvider.auth.status !== "unauthenticated"
+    ...(input.cachedProvider.auth.status !== "unauthenticated" &&
+    hasHydratableUsageLimits(input.cachedProvider)
       ? { usageLimits: input.cachedProvider.usageLimits }
       : {}),
   };

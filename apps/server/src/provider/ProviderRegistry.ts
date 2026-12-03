@@ -339,32 +339,47 @@ const retainsReadyCatalog = (
     (previousProvider.modelsRetained === true &&
       previousProvider.checkedAt === nextProvider.checkedAt));
 
-/** Retain the last cached usage snapshot when a non-Antigravity check omits usageLimits for the same account. */
-const shouldRetainPreviousUsageLimits = (
+/** Retain the last good bars when a check omits them or a transient probe fails for the same account. */
+const mergeProviderUsageLimits = (
   previousProvider: ServerProvider,
   nextProvider: ServerProvider,
-): boolean => {
+): ServerProvider["usageLimits"] => {
   if (
-    nextProvider.usageLimits !== undefined ||
-    previousProvider.usageLimits === undefined ||
-    nextProvider.driver === ProviderDriverKind.make("antigravity") ||
     !nextProvider.enabled ||
     !nextProvider.installed ||
     nextProvider.auth.status === "unauthenticated"
   ) {
-    return false;
+    return nextProvider.usageLimits;
   }
   const sameOptionalField = (left: string | undefined, right: string | undefined): boolean =>
     left === undefined || right === undefined || left === right;
-  return (
+  const sameAccount =
     sameOptionalField(
       previousProvider.auth.email?.trim().toLowerCase(),
       nextProvider.auth.email?.trim().toLowerCase(),
     ) &&
     sameOptionalField(previousProvider.auth.profileId, nextProvider.auth.profileId) &&
     sameOptionalField(previousProvider.auth.workspaceId, nextProvider.auth.workspaceId) &&
-    sameOptionalField(previousProvider.auth.endpoint, nextProvider.auth.endpoint)
-  );
+    sameOptionalField(previousProvider.auth.endpoint, nextProvider.auth.endpoint);
+  if (!sameAccount) {
+    return nextProvider.usageLimits;
+  }
+  const previousUsageLimits = previousProvider.usageLimits;
+  if (
+    previousUsageLimits === undefined ||
+    previousUsageLimits.unavailable !== undefined ||
+    previousUsageLimits.windows.length === 0
+  ) {
+    return nextProvider.usageLimits;
+  }
+  if (
+    nextProvider.usageLimits === undefined ||
+    (nextProvider.usageLimits.unavailable?.reason === "probeFailed" &&
+      nextProvider.usageLimits.windows.length === 0)
+  ) {
+    return previousUsageLimits;
+  }
+  return nextProvider.usageLimits;
 };
 
 export const mergeProviderSnapshot = (
@@ -375,7 +390,10 @@ export const mergeProviderSnapshot = (
     return nextProvider;
   }
   const savedAccount = carrySavedAntigravityAccount(previousProvider, nextProvider);
-  const { message: _uncheckedMessage, ...nextWithoutMessage } = nextProvider;
+  const usageLimits = mergeProviderUsageLimits(previousProvider, nextProvider);
+  const { usageLimits: _nextUsageLimits, ...nextWithoutUsageLimits } = nextProvider;
+  const { message: _uncheckedMessage, ...nextWithoutMessageAndUsageLimits } =
+    nextWithoutUsageLimits;
   const models = mergeProviderModels(nextProvider, previousProvider.models, nextProvider.models);
   // Folder catalogs were compared with the old machine catalog, so every folder rescans.
   const previousWorkspaceSnapshots = Equal.equals(models, previousProvider.models)
@@ -399,7 +417,9 @@ export const mergeProviderSnapshot = (
           ...nextWorkspaceSnapshots,
         ].slice(-MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER);
   return {
-    ...(savedAccount?.status === "ready" ? nextWithoutMessage : nextProvider),
+    ...(savedAccount?.status === "ready"
+      ? nextWithoutMessageAndUsageLimits
+      : nextWithoutUsageLimits),
     ...savedAccount,
     models,
     ...(retainsReadyCatalog(
@@ -415,9 +435,7 @@ export const mergeProviderSnapshot = (
     previousProvider.workspaceRescannedAt !== undefined
       ? { workspaceRescannedAt: previousProvider.workspaceRescannedAt }
       : {}),
-    ...(shouldRetainPreviousUsageLimits(previousProvider, nextProvider)
-      ? { usageLimits: previousProvider.usageLimits }
-      : {}),
+    ...(usageLimits === undefined ? {} : { usageLimits }),
     ...(shouldRetainMissingOpenCodeMetadata(nextProvider)
       ? {
           slashCommands:

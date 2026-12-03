@@ -1,9 +1,12 @@
-import type {
-  EnvironmentId,
-  ProviderInstanceId,
-  ProviderQuotaCycleRatio,
-  ServerProvider,
+import {
+  type EnvironmentId,
+  ProviderDriverKind,
+  type ProviderInstanceId,
+  type ProviderQuotaCycleRatio,
+  type ServerProvider,
+  type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   CHATGPT_USAGE_URL,
   collectLimitAccounts,
@@ -26,7 +29,6 @@ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/prov
 import { AlertTriangleIcon, ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
-  Fragment,
   type ReactNode,
   type RefObject,
   use,
@@ -40,7 +42,7 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { ensureLocalApi } from "../../localApi";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { formatDayAwareTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
@@ -695,6 +697,17 @@ function PoolWindowRow({
   );
 }
 
+/** When the saved limits were read: today's clock time, or a dated time when older. */
+export function formatLimitCheckedAt(
+  checkedAt: string | null | undefined,
+  timestampFormat: TimestampFormat,
+  nowMs: number,
+  timeZone?: string,
+): string {
+  if (!checkedAt) return "";
+  return formatDayAwareTimestamp(checkedAt, timestampFormat, nowMs, timeZone);
+}
+
 export interface LimitRefreshTarget {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
@@ -792,6 +805,85 @@ function collectPendingLimitGroups(
     }
   }
   return [...groups.values()].map(({ seenTargets: _seen, ...group }) => group);
+}
+
+interface AntigravityLimitInstance {
+  readonly key: string;
+  readonly refreshGroupId: string;
+  readonly refreshTarget: LimitRefreshTarget;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly instanceId: ProviderInstanceId;
+  readonly displayName: string;
+  readonly email: string | undefined;
+  readonly plan: string | undefined;
+  readonly accentColor: string | undefined;
+  readonly iconUrl: string | undefined;
+  readonly limits: ServerProviderUsageLimits | null;
+  readonly failedMessage: string | null;
+  readonly account: LimitAccount | null;
+}
+
+function isQueryableAntigravityInstance(provider: ServerProvider): boolean {
+  if (provider.driver !== "antigravity" || !provider.enabled || !provider.installed) return false;
+  if (provider.auth.status === "unauthenticated") return false;
+  if (provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform") {
+    return false;
+  }
+  return provider.usageLimits?.unavailable?.reason !== "unsupported";
+}
+
+export function collectAntigravityLimitInstances(
+  presentations: Parameters<typeof collectLimitAccounts>[0],
+): readonly AntigravityLimitInstance[] {
+  const instances: AntigravityLimitInstance[] = [];
+  for (const [environmentId, presentation] of presentations) {
+    for (const provider of presentation.serverConfig?.providers ?? []) {
+      if (!isQueryableAntigravityInstance(provider)) continue;
+      const usageLimits = provider.usageLimits;
+      const limits =
+        usageLimits && usageLimits.unavailable === undefined && usageLimits.windows.length > 0
+          ? usageLimits
+          : null;
+      const failedMessage =
+        limits === null && usageLimits?.unavailable?.reason === "probeFailed"
+          ? (usageLimits.unavailable.message ?? null)
+          : null;
+      const displayName = provider.displayName?.trim() || String(provider.instanceId);
+      const account: LimitAccount | null = limits
+        ? {
+            key: `${environmentId}:${provider.instanceId}`,
+            driver: provider.driver,
+            displayName: provider.displayName?.trim() || null,
+            iconUrl: provider.iconUrl,
+            email: provider.auth.email,
+            plan: provider.auth.label,
+            accentColor: provider.accentColor,
+            environments: [{ environmentId, label: presentation.entry.target.label }],
+            sourceLabel: null,
+            redeem: { environmentId, input: { instanceId: provider.instanceId } },
+            limits,
+          }
+        : null;
+      instances.push({
+        key: `${environmentId}:${provider.instanceId}`,
+        refreshGroupId: `antigravity:${environmentId}:${provider.instanceId}`,
+        refreshTarget: { environmentId, instanceId: provider.instanceId },
+        environmentId,
+        environmentLabel: presentation.entry.target.label,
+        instanceId: provider.instanceId,
+        displayName,
+        email: provider.auth.email,
+        plan: provider.auth.label,
+        accentColor: provider.accentColor,
+        iconUrl: provider.iconUrl,
+        limits,
+        failedMessage,
+        account,
+      });
+    }
+  }
+  return instances;
 }
 
 function parsePositiveRatioInput(raw: string): number | undefined {
@@ -934,6 +1026,40 @@ function PoolQuotaCycleRatioEditor({
   );
 }
 
+function latestLimitCheckedAt(accounts: readonly LimitAccount[]): string | undefined {
+  let latest: string | undefined;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  for (const account of accounts) {
+    const checkedAt = account.limits.checkedAt;
+    const ms = Date.parse(checkedAt);
+    if (!Number.isFinite(ms) || ms <= latestMs) continue;
+    latest = checkedAt;
+    latestMs = ms;
+  }
+  return latest;
+}
+
+function CheckedAtLabel({
+  checkedAt,
+  now,
+}: {
+  readonly checkedAt: string | undefined;
+  readonly now: number;
+}) {
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const gt = useGT();
+  const formatted =
+    checkedAt === undefined ? "" : formatLimitCheckedAt(checkedAt, timestampFormat, now);
+  return (
+    <span
+      data-slot="usage-limit-checked-at"
+      className="text-2xs text-muted-foreground tabular-nums"
+    >
+      {formatted ? gt("上次查询 {time}", { time: formatted }) : gt("尚未查询")}
+    </span>
+  );
+}
+
 function PoolSection({
   pool,
   now,
@@ -965,8 +1091,7 @@ function PoolSection({
   const hasWeekly = windows.some((window) => window.kind === "weekly");
   const hasMonthly = windows.some((window) => window.kind === "monthly");
   const cycleCount = (hasSession ? 1 : 0) + (hasWeekly ? 1 : 0) + (hasMonthly ? 1 : 0);
-  const showCycleRatioEditor =
-    pool.driver !== "antigravity" && cycleCount >= 2 && onSaveQuotaRoutingRatio !== undefined;
+  const showCycleRatioEditor = cycleCount >= 2 && onSaveQuotaRoutingRatio !== undefined;
 
   return (
     <section
@@ -987,6 +1112,7 @@ function PoolSection({
             />
             <span className="truncate">{label}</span>
           </h2>
+          <CheckedAtLabel checkedAt={latestLimitCheckedAt(pool.accounts)} now={now} />
           {showCycleRatioEditor ? (
             <PoolQuotaCycleRatioEditor
               poolId={pool.id}
@@ -1029,6 +1155,229 @@ function PoolSection({
             />
           );
         })}
+      </div>
+    </section>
+  );
+}
+
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+
+function AntigravityWindowRow({
+  pool,
+  instances,
+  color,
+  now,
+}: {
+  readonly pool: LimitPoolWindow;
+  readonly instances: readonly AntigravityLimitInstance[];
+  readonly color: string;
+  readonly now: number;
+}) {
+  const gt = useGT();
+  const nextRefill = pool.resets.find((reset) => reset.restoresPercent > 0);
+  const restores = new Map(pool.resets.map((reset) => [reset.member.account.key, reset]));
+  const memberByKey = new Map(pool.columns.map((member) => [member.account.key, member]));
+
+  return (
+    <div
+      data-slot="usage-limit-window"
+      className="grid items-center gap-x-3 gap-y-1.5 px-3 py-1.5 md:grid-cols-[13rem_9rem_minmax(0,1fr)]"
+    >
+      <div className="flex items-center justify-between gap-2 md:contents">
+        <div className="flex min-w-0 items-center gap-1">
+          <span className="truncate text-xs font-medium text-foreground">{pool.label}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap md:justify-end">
+          <span className="text-sm font-semibold text-foreground tabular-nums">
+            {pool.remainingPercent}%
+          </span>
+          <span className="text-2xs text-muted-foreground">
+            <T context="remaining usage percentage">left</T>
+          </span>
+          {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
+          {nextRefill && instances.length > 1 ? (
+            <span className="text-2xs font-medium text-muted-foreground tabular-nums">
+              ↻+{nextRefill.restoresPercent}%
+            </span>
+          ) : null}
+        </div>
+      </div>
+      <div className="@container/pool min-w-0">
+        <div
+          className="grid gap-x-1 gap-y-1"
+          style={{ gridTemplateColumns: `repeat(${instances.length}, minmax(0, 1fr))` }}
+        >
+          {instances.map((instance, position) => {
+            const member = memberByKey.get(instance.key);
+            if (member?.window) {
+              return (
+                <PoolSegment
+                  key={instance.key}
+                  account={member.account}
+                  window={member.window}
+                  reset={restores.get(member.account.key)}
+                  refillPercent={member.refillPercent}
+                  color={normalizeProviderAccentColor(member.account.accentColor) ?? color}
+                  now={now}
+                  index={position + 1}
+                  showAccountName={instances.length > 1}
+                />
+              );
+            }
+            return (
+              <div
+                key={instance.key}
+                style={{ gridColumn: position + 1, gridRow: 1 }}
+                className="flex h-5 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed border-border/70 px-1.5 text-3xs whitespace-nowrap text-muted-foreground @lg/pool:h-6 @lg/pool:justify-start @lg/pool:text-2xs"
+              >
+                {instances.length > 1 ? (
+                  <span className="hidden min-w-0 truncate font-medium text-foreground/70 @lg/pool:inline">
+                    {instance.displayName}
+                  </span>
+                ) : null}
+                <span className="truncate">
+                  {instance.failedMessage ? gt("查询失败") : gt("未查询")}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AntigravityPooledSection({
+  instances,
+  pool,
+  now,
+  showEnvironmentLabel,
+  refreshingGroupIds,
+  onRefresh,
+}: {
+  readonly instances: readonly AntigravityLimitInstance[];
+  readonly pool: LimitPool | undefined;
+  readonly now: number;
+  readonly showEnvironmentLabel: boolean;
+  readonly refreshingGroupIds?: ReadonlySet<string> | undefined;
+  readonly onRefresh?:
+    | ((groupId: string, targets: readonly LimitRefreshTarget[]) => void)
+    | undefined;
+}) {
+  const gt = useGT();
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const label = providerClients.get(ANTIGRAVITY_DRIVER)?.label ?? "Antigravity";
+  const windows = pool ? displayLimitWindows(pool) : [];
+  const color = barColor(ANTIGRAVITY_DRIVER);
+  const failedMessages = instances
+    .map((instance) =>
+      instance.failedMessage ? `${instance.displayName}: ${instance.failedMessage}` : null,
+    )
+    .filter((message): message is string => message !== null);
+
+  return (
+    <section
+      data-slot="usage-limit-pool"
+      className="overflow-hidden rounded-lg border border-border/60 bg-card/30"
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h2 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
+            <ProviderInstanceIcon
+              driverKind={ANTIGRAVITY_DRIVER}
+              displayName={label}
+              indicatorBackground="var(--background)"
+              className="size-4 shrink-0"
+              iconClassName="size-3.5 text-foreground/80"
+            />
+            <span className="truncate">{label}</span>
+          </h2>
+          {pool ? (
+            <CheckedAtLabel checkedAt={latestLimitCheckedAt(pool.accounts)} now={now} />
+          ) : null}
+        </div>
+      </header>
+
+      {/* Aligned per-instance header bar: each Antigravity instance gets its own refresh button directly above its column. */}
+      <div className="grid items-center gap-x-3 gap-y-1.5 border-b border-border/40 bg-muted/15 px-3 py-1.5 md:grid-cols-[13rem_9rem_minmax(0,1fr)]">
+        <span className="hidden text-2xs text-muted-foreground md:block">{gt("按实例刷新")}</span>
+        <span className="hidden md:block" aria-hidden />
+        <div className="min-w-0">
+          <div
+            className="grid gap-x-1 gap-y-1"
+            style={{ gridTemplateColumns: `repeat(${instances.length}, minmax(0, 1fr))` }}
+          >
+            {instances.map((instance) => {
+              const refreshing = refreshingGroupIds?.has(instance.refreshGroupId) ?? false;
+              const instanceLabel = showEnvironmentLabel
+                ? `${instance.displayName} · ${instance.environmentLabel}`
+                : instance.displayName;
+              const checkedLabel =
+                instance.limits?.checkedAt !== undefined
+                  ? formatLimitCheckedAt(instance.limits.checkedAt, timestampFormat, now)
+                  : "";
+              return (
+                <div
+                  key={instance.key}
+                  data-slot="antigravity-instance-column-header"
+                  className="flex min-w-0 items-center justify-between gap-1 rounded-md border border-border/50 bg-background/60 px-2 py-0.5"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-2xs font-medium text-foreground">
+                      {instanceLabel}
+                    </span>
+                    {checkedLabel ? (
+                      <span className="hidden shrink-0 text-3xs text-muted-foreground tabular-nums sm:inline">
+                        {checkedLabel}
+                      </span>
+                    ) : null}
+                  </div>
+                  {onRefresh ? (
+                    <Button
+                      type="button"
+                      size="micro"
+                      variant="ghost-muted"
+                      disabled={refreshing}
+                      aria-busy={refreshing}
+                      aria-label={gt("Refresh {provider} provider status", {
+                        provider: instanceLabel,
+                      })}
+                      onClick={() => onRefresh(instance.refreshGroupId, [instance.refreshTarget])}
+                      className="shrink-0"
+                    >
+                      <RefreshIcon size="xs" refreshing={refreshing} />
+                      <T>Refresh</T>
+                    </Button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <div className="divide-y divide-border/40">
+        {windows.length > 0 ? (
+          windows.map((window) => (
+            <AntigravityWindowRow
+              key={`${window.kind}:${window.id}`}
+              pool={window}
+              instances={instances}
+              color={color}
+              now={now}
+            />
+          ))
+        ) : (
+          <div className="px-3 py-2 text-xs text-muted-foreground">
+            {failedMessages.length > 0 ? (
+              failedMessages.join(" · ")
+            ) : (
+              <span>
+                <T>点击上方各实例的「刷新」按钮，通过 agy CLI 单独查询对应实例额度</T>
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -1113,36 +1462,80 @@ export function UsageLimitsPooled({
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
+  const nonAntigravityPools = pools.filter((pool) => pool.driver !== "antigravity");
   const shownPoolIds = new Set(pools.map((pool) => pool.id));
-  const pendingGroups = onRefreshGroup
-    ? collectPendingLimitGroups(presentations, shownPoolIds)
-    : [];
+  const pendingGroups = (
+    onRefreshGroup ? collectPendingLimitGroups(presentations, shownPoolIds) : []
+  ).filter((group) => group.driver !== "antigravity");
+  const antigravityInstances = collectAntigravityLimitInstances(presentations);
+  const antigravityAccounts = antigravityInstances.flatMap((instance) =>
+    instance.account ? [instance.account] : [],
+  );
+  const antigravityPool =
+    antigravityAccounts.length > 0 ? collectLimitPools(antigravityAccounts, now)[0] : undefined;
+  const popoverPools = [...nonAntigravityPools, ...(antigravityPool ? [antigravityPool] : [])];
+  const showEnvironmentLabel = presentations.size > 1;
+  const sections: Array<
+    { readonly kind: "antigravity" } | { readonly kind: "pool"; readonly pool: LimitPool }
+  > = [];
+  for (const pool of pools) {
+    if (pool.driver !== "antigravity") {
+      sections.push({ kind: "pool", pool });
+      continue;
+    }
+    if (
+      antigravityInstances.length > 0 &&
+      !sections.some((section) => section.kind === "antigravity")
+    ) {
+      sections.push({ kind: "antigravity" });
+    }
+  }
+  if (
+    antigravityInstances.length > 0 &&
+    !sections.some((section) => section.kind === "antigravity")
+  ) {
+    sections.push({ kind: "antigravity" });
+  }
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
+  const isEmpty =
+    nonAntigravityPools.length === 0 &&
+    antigravityInstances.length === 0 &&
+    pendingGroups.length === 0 &&
+    notices.length === 0 &&
+    externalLinks.length === 0;
   return (
     <div className="flex flex-col gap-3">
-      {pools.length === 0 &&
-      pendingGroups.length === 0 &&
-      notices.length === 0 &&
-      externalLinks.length === 0 ? (
+      {isEmpty ? (
         <p className="text-sm text-muted-foreground">
           <T>No provider on the selected environments reports subscription limits.</T>
         </p>
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
-        {pools.map((pool) => (
-          <Fragment key={pool.id}>
-            <PoolSection
-              pool={pool}
+        {sections.map((section) =>
+          section.kind === "antigravity" ? (
+            <AntigravityPooledSection
+              key="antigravity"
+              instances={antigravityInstances}
+              pool={antigravityPool}
               now={now}
-              refreshTargets={collectPoolRefreshTargets(presentations, pool)}
-              refreshing={refreshingGroupIds?.has(pool.id) ?? false}
+              showEnvironmentLabel={showEnvironmentLabel}
+              refreshingGroupIds={refreshingGroupIds}
               onRefresh={onRefreshGroup}
-              savedQuotaRatio={quotaRoutingRatios?.[pool.id]}
+            />
+          ) : (
+            <PoolSection
+              key={section.pool.id}
+              pool={section.pool}
+              now={now}
+              refreshTargets={collectPoolRefreshTargets(presentations, section.pool)}
+              refreshing={refreshingGroupIds?.has(section.pool.id) ?? false}
+              onRefresh={onRefreshGroup}
+              savedQuotaRatio={quotaRoutingRatios?.[section.pool.id]}
               onSaveQuotaRoutingRatio={onSaveQuotaRoutingRatio}
             />
-          </Fragment>
-        ))}
+          ),
+        )}
       </SegmentPopoverContext>
       {onRefreshGroup
         ? pendingGroups.map((group) => (
@@ -1161,7 +1554,7 @@ export function UsageLimitsPooled({
               handle={segmentPopover}
               actions={segmentPopoverActions}
               payload={payload}
-              pools={pools}
+              pools={popoverPools}
               now={now}
             />
           ) : null
