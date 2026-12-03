@@ -88,6 +88,7 @@ import {
   readFactoryUsageLimits,
 } from "./factoryUsageLimits.ts";
 import { isDeepSeekHarnessInstance } from "./deepseekIdentity.ts";
+import { syncDshProfileProviders } from "./dshProfileSync.ts";
 import { type DshUsageLimitsResult, readDshUsageLimits } from "./dshUsageLimits.ts";
 import { droidUsageReader } from "./droidUsage.ts";
 import { dshUsageReader } from "./dshUsage.ts";
@@ -982,18 +983,39 @@ export const AcpRegistryDriver: ProviderDriver<
       ),
       Effect.flatMap(withLiveRuntimeState),
     );
-    const enrichProvider = checkAcpRegistryProviderStatus(
-      {
-        ...readinessInput,
-        cwd: host.paths.cwd,
-      },
-      probeAcpRegistryConfiguration,
-    ).pipe(
-      Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-      Effect.provideService(SecureRandom.SecureRandom, random),
+    const syncProfileProviders = isDeepSeekHarness
+      ? syncDshProfileProviders({
+          settings: effectiveConfig,
+          environment: processEnvironment,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(HostProcess.HomeDirectory, hostHomeDirectory),
+          Effect.tapError((error) =>
+            Effect.logWarning(
+              "Could not sync DeepSeek Harness desktop providers into the active profile.",
+              error,
+            ),
+          ),
+          Effect.ignore,
+        )
+      : Effect.void;
+    const enrichProvider = syncProfileProviders.pipe(
+      Effect.andThen(
+        checkAcpRegistryProviderStatus(
+          {
+            ...readinessInput,
+            cwd: host.paths.cwd,
+          },
+          probeAcpRegistryConfiguration,
+        ).pipe(
+          Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(SecureRandom.SecureRandom, random),
+        ),
+      ),
     );
     const enrichmentCache = yield* Ref.make<AcpRegistryEnrichmentCache>({
       generation: 0,
