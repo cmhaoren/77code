@@ -361,6 +361,8 @@ import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/Compos
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { ThreadSessionStatsBarHost } from "./chat/ComposerSessionStatsBar";
+import { LarkA2SessionStripFallback } from "./chat/LarkA2StatusPill";
+import { useLarkA2Connected } from "~/speech/larkA2Device";
 import { resolveThreadSyncPhase } from "../threadSync";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
@@ -1893,6 +1895,9 @@ export default function ChatView(props: ChatViewProps) {
   // Only a persisted server thread has counters to read; a draft or the
   // read-only subagent bar has no thread of its own.
   const showSessionStatsBar = !embedded && isServerThread && !showProviderSubagentBar;
+  const larkA2Connected = useLarkA2Connected();
+  const showLarkA2StripFallback =
+    !embedded && !isServerThread && !showProviderSubagentBar && larkA2Connected;
   const terminalShortcutLabelOptions = {
     context: {
       terminalFocus: true,
@@ -3816,7 +3821,9 @@ export default function ChatView(props: ChatViewProps) {
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
                       <ComposerSurface.Shell
-                        contextRow={showComposerContextStrip || showSessionStatsBar}
+                        contextRow={
+                          showComposerContextStrip || showSessionStatsBar || showLarkA2StripFallback
+                        }
                       >
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
@@ -4093,6 +4100,10 @@ export default function ChatView(props: ChatViewProps) {
                                   liveContextWindow={activeContextWindow}
                                   threadId={activeThread.id}
                                 />
+                              </div>
+                            ) : showLarkA2StripFallback ? (
+                              <div className="pointer-events-auto">
+                                <LarkA2SessionStripFallback />
                               </div>
                             ) : null}
                           </div>

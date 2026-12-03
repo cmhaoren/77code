@@ -94,6 +94,7 @@ import {
   useVoiceTranscriptionDestination,
 } from "../../speech/useEnvironmentSpeechInput";
 import { ComposerSpeechRecordingPill } from "../chat/ComposerSpeechButton";
+import { LarkA2SettingsRow } from "../chat/LarkA2StatusPill";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderPackageIcon } from "../chat/ProviderPackageIcon";
@@ -1470,6 +1471,7 @@ export function VoiceSettingsPanel() {
           microphoneId={selectedMicrophone}
           onMicrophoneAccess={() => void refreshMicrophones()}
         />
+        <LarkA2SettingsRow />
         <SettingsRow
           {...setting("dictation-shortcut-mode")}
           title={gt("Dictation shortcut")}

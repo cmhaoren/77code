@@ -67,6 +67,12 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MemoSidebarIcon } from "./MemoSidebarIcon";
 import { MemoStartDialog } from "./MemoStartDialog";
+import {
+  MemoSpeechCardBridge,
+  MemoSpeechControls,
+  MemoSpeechPreview,
+  type MemoSpeechField,
+} from "./MemoVoiceControls";
 import { countActiveMemos, filterMemos, type MemoFilter } from "./memoLaunch.logic";
 import { MEMO_COLORS, MEMO_PAPER_PALETTE, MemoPaperFold, MemoPaperTape } from "./memoPaper";
 
@@ -481,7 +487,11 @@ function MemoCard({
     [],
   );
   const [expanded, setExpanded] = useState(false);
+  const [editLastFocusedField, setEditLastFocusedField] = useState<MemoSpeechField>("title");
   const editFileInputRef = useRef<HTMLInputElement | null>(null);
+  const editCardRef = useRef<HTMLDivElement | null>(null);
+  const editTitleRef = useRef<HTMLInputElement | null>(null);
+  const editContentRef = useRef<HTMLTextAreaElement | null>(null);
 
   const palette = MEMO_PAPER_PALETTE[editing ? editColor : memo.color];
   const isDone = memo.status === "done";
@@ -583,109 +593,130 @@ function MemoCard({
       <MemoPaperFold fold={palette.fold} />
 
       {editing ? (
-        <div className="space-y-2" onPaste={handleEditPaste}>
-          <input
-            ref={editFileInputRef}
-            type="file"
-            accept={MEMO_IMAGE_ACCEPT}
-            multiple
-            className="hidden"
-            onChange={handleEditFileChange}
-          />
-          <PaperTitleInput
-            value={editTitle}
-            onChange={(event) => setEditTitle(event.target.value)}
-            onKeyDown={handleEditKeyDown}
-            placeholder={gt("便签标题")}
-            aria-label={gt("便签标题")}
-            autoFocus
-          />
-          <PaperBodyTextarea
-            rows={3}
-            value={editContent}
-            onChange={(event) => setEditContent(event.target.value)}
-            onKeyDown={handleEditKeyDown}
-            placeholder={gt("补充细节或上下文（可直接 Ctrl+V 粘贴截图）...")}
-            aria-label={gt("便签内容")}
-          />
-          {editKeptAttachments.length > 0 || editAddedAttachments.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {editKeptAttachments.map((attachment) => (
-                <MemoPersistedAttachmentThumb
-                  key={attachment.id}
-                  environmentId={environmentId}
-                  attachment={attachment}
-                  removable
-                  onRemove={() =>
-                    setEditKeptAttachments((prev) =>
-                      prev.filter((item) => item.id !== attachment.id),
-                    )
-                  }
-                  onPreview={onPreviewImage}
-                />
-              ))}
-              {editAddedAttachments.map((attachment) => (
-                <MemoPendingAttachmentThumb
-                  key={attachment.localKey}
-                  attachment={attachment}
-                  onRemove={() =>
-                    setEditAddedAttachments((prev) =>
-                      prev.filter((item) => item.localKey !== attachment.localKey),
-                    )
-                  }
-                  onPreview={onPreviewImage}
-                />
-              ))}
-            </div>
-          ) : null}
-          <div className="flex items-center justify-between gap-2 border-t border-dashed border-foreground/12 pt-2.5">
-            <div className="flex items-center gap-2">
-              <ColorSwatchPicker value={editColor} onChange={setEditColor} />
-              <PaperFooterDivider />
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost-muted"
-                      aria-label={gt("添加图片")}
-                      disabled={
-                        busy ||
-                        editKeptAttachments.length + editAddedAttachments.length >=
-                          MAX_MEMO_IMAGE_ATTACHMENTS
+        <MemoSpeechCardBridge
+          environmentId={environmentId}
+          ownerKey={`memo:edit:${memo.id}`}
+          containerRef={editCardRef}
+          title={editTitle}
+          content={editContent}
+          titleRef={editTitleRef}
+          contentRef={editContentRef}
+          lastFocusedField={editLastFocusedField}
+          onTitleChange={setEditTitle}
+          onContentChange={setEditContent}
+          disabled={busy || !canOperate}
+          render={(editSpeech) => (
+            <div ref={editCardRef} className="space-y-2" onPaste={handleEditPaste}>
+              <input
+                ref={editFileInputRef}
+                type="file"
+                accept={MEMO_IMAGE_ACCEPT}
+                multiple
+                className="hidden"
+                onChange={handleEditFileChange}
+              />
+              <PaperTitleInput
+                ref={editTitleRef}
+                value={editTitle}
+                onFocus={() => setEditLastFocusedField("title")}
+                onChange={(event) => setEditTitle(event.target.value)}
+                onKeyDown={handleEditKeyDown}
+                placeholder={gt("便签标题")}
+                aria-label={gt("便签标题")}
+                autoFocus
+              />
+              <PaperBodyTextarea
+                ref={editContentRef}
+                rows={3}
+                value={editContent}
+                onFocus={() => setEditLastFocusedField("content")}
+                onChange={(event) => setEditContent(event.target.value)}
+                onKeyDown={handleEditKeyDown}
+                placeholder={gt("补充细节或上下文（可直接 Ctrl+V 粘贴截图）...")}
+                aria-label={gt("便签内容")}
+              />
+              <MemoSpeechPreview speech={editSpeech} />
+              {editKeptAttachments.length > 0 || editAddedAttachments.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {editKeptAttachments.map((attachment) => (
+                    <MemoPersistedAttachmentThumb
+                      key={attachment.id}
+                      environmentId={environmentId}
+                      attachment={attachment}
+                      removable
+                      onRemove={() =>
+                        setEditKeptAttachments((prev) =>
+                          prev.filter((item) => item.id !== attachment.id),
+                        )
                       }
-                      onClick={() => editFileInputRef.current?.click()}
-                    >
-                      <ImagePlusIcon className="size-3.5" />
-                    </Button>
-                  }
-                />
-                <TooltipPopup side="top">{gt("添加图片（也支持直接粘贴）")}</TooltipPopup>
-              </Tooltip>
+                      onPreview={onPreviewImage}
+                    />
+                  ))}
+                  {editAddedAttachments.map((attachment) => (
+                    <MemoPendingAttachmentThumb
+                      key={attachment.localKey}
+                      attachment={attachment}
+                      onRemove={() =>
+                        setEditAddedAttachments((prev) =>
+                          prev.filter((item) => item.localKey !== attachment.localKey),
+                        )
+                      }
+                      onPreview={onPreviewImage}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-foreground/12 pt-2.5">
+                <div className="flex items-center gap-2">
+                  <ColorSwatchPicker value={editColor} onChange={setEditColor} />
+                  <PaperFooterDivider />
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={gt("添加图片")}
+                          disabled={
+                            busy ||
+                            editKeptAttachments.length + editAddedAttachments.length >=
+                              MAX_MEMO_IMAGE_ATTACHMENTS
+                          }
+                          onClick={() => editFileInputRef.current?.click()}
+                        >
+                          <ImagePlusIcon className="size-3.5" />
+                        </Button>
+                      }
+                    />
+                    <TooltipPopup side="top">{gt("添加图片（也支持直接粘贴）")}</TooltipPopup>
+                  </Tooltip>
+                  <MemoSpeechControls speech={editSpeech} disabled={busy || !canOperate} />
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={() => setEditing(false)}
+                    disabled={busy}
+                  >
+                    <span>{gt("取消")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    onClick={() => void handleSave()}
+                    disabled={busy || editTitle.trim().length === 0}
+                  >
+                    {busy ? <Spinner className="size-3" /> : <CheckIcon className="size-3.5" />}
+                    <span>{gt("保存")}</span>
+                  </Button>
+                </div>
+              </div>
             </div>
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost-muted"
-                onClick={() => setEditing(false)}
-                disabled={busy}
-              >
-                <span>{gt("取消")}</span>
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                onClick={() => void handleSave()}
-                disabled={busy || editTitle.trim().length === 0}
-              >
-                {busy ? <Spinner className="size-3" /> : <CheckIcon className="size-3.5" />}
-                <span>{gt("保存")}</span>
-              </Button>
-            </div>
-          </div>
-        </div>
+          )}
+        />
       ) : (
         <div>
           {/* Status row: completion toggle, status, time, quiet actions */}
@@ -906,7 +937,12 @@ export function MemoDrawer() {
   } | null>(null);
   const [previewImage, setPreviewImage] = useState<PreviewMemoImage | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [composerLastFocusedField, setComposerLastFocusedField] =
+    useState<MemoSpeechField>("title");
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerCardRef = useRef<HTMLDivElement | null>(null);
+  const composerTitleRef = useRef<HTMLInputElement | null>(null);
+  const composerContentRef = useRef<HTMLTextAreaElement | null>(null);
 
   let todoCount = 0;
   let inProgressCount = 0;
@@ -1172,105 +1208,147 @@ export function MemoDrawer() {
 
         {/* Quick-Pin composer: a fresh blank sticky note */}
         <div className="shrink-0 px-5 pt-6 pb-4">
-          <div
-            onPaste={handleComposerPaste}
-            className={cn(
-              "relative rounded-lg px-4 pt-4.5 pb-3 shadow-xs ring-1 ring-inset transition-[box-shadow,background-color] duration-200 focus-within:shadow-md focus-within:ring-2",
-              composerPalette.paper,
-              composerPalette.focus,
-            )}
-          >
-            <input
-              ref={composerFileInputRef}
-              type="file"
-              accept={MEMO_IMAGE_ACCEPT}
-              multiple
-              className="hidden"
-              onChange={handleComposerFileChange}
-            />
-            <MemoPaperTape />
-            <MemoPaperFold fold={composerPalette.fold} />
-            <div className="space-y-2">
-              <PaperTitleInput
-                value={composerTitle}
-                onFocus={() => setComposerExpanded(true)}
-                onChange={(event) => setComposerTitle(event.target.value)}
-                onKeyDown={handleComposerKeyDown}
-                placeholder={gt("写一条待办便签（支持 Ctrl+V 粘贴截图）...")}
-                aria-label={gt("便签标题")}
-                disabled={!activeEnvironmentId || !canOperate || creating}
-              />
-              {composerExpanded || composerContent.length > 0 || composerAttachments.length > 0 ? (
-                <PaperBodyTextarea
-                  rows={2}
-                  value={composerContent}
-                  onChange={(event) => setComposerContent(event.target.value)}
-                  onKeyDown={handleComposerKeyDown}
-                  placeholder={gt("补充细节或上下文（可选，Ctrl/Cmd+Enter 贴上）...")}
-                  aria-label={gt("便签内容")}
-                  disabled={!activeEnvironmentId || !canOperate || creating}
+          {(() => {
+            const renderComposerBody = (
+              speech: Parameters<typeof MemoSpeechControls>[0]["speech"] | null,
+            ) => (
+              <div
+                ref={composerCardRef}
+                onPaste={handleComposerPaste}
+                className={cn(
+                  "relative rounded-lg px-4 pt-4.5 pb-3 shadow-xs ring-1 ring-inset transition-[box-shadow,background-color] duration-200 focus-within:shadow-md focus-within:ring-2",
+                  composerPalette.paper,
+                  composerPalette.focus,
+                )}
+              >
+                <input
+                  ref={composerFileInputRef}
+                  type="file"
+                  accept={MEMO_IMAGE_ACCEPT}
+                  multiple
+                  className="hidden"
+                  onChange={handleComposerFileChange}
                 />
-              ) : null}
-              {composerAttachments.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {composerAttachments.map((attachment) => (
-                    <MemoPendingAttachmentThumb
-                      key={attachment.localKey}
-                      attachment={attachment}
-                      onRemove={() =>
-                        setComposerAttachments((prev) =>
-                          prev.filter((item) => item.localKey !== attachment.localKey),
-                        )
-                      }
-                      onPreview={setPreviewImage}
+                <MemoPaperTape />
+                <MemoPaperFold fold={composerPalette.fold} />
+                <div className="space-y-2">
+                  <PaperTitleInput
+                    ref={composerTitleRef}
+                    value={composerTitle}
+                    onFocus={() => {
+                      setComposerExpanded(true);
+                      setComposerLastFocusedField("title");
+                    }}
+                    onChange={(event) => setComposerTitle(event.target.value)}
+                    onKeyDown={handleComposerKeyDown}
+                    placeholder={gt("写一条待办便签（支持 Ctrl+V 粘贴截图）...")}
+                    aria-label={gt("便签标题")}
+                    disabled={!activeEnvironmentId || !canOperate || creating}
+                  />
+                  {composerExpanded ||
+                  composerContent.length > 0 ||
+                  composerAttachments.length > 0 ? (
+                    <PaperBodyTextarea
+                      ref={composerContentRef}
+                      rows={2}
+                      value={composerContent}
+                      onFocus={() => setComposerLastFocusedField("content")}
+                      onChange={(event) => setComposerContent(event.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      placeholder={gt("补充细节或上下文（可选，Ctrl/Cmd+Enter 贴上）...")}
+                      aria-label={gt("便签内容")}
+                      disabled={!activeEnvironmentId || !canOperate || creating}
                     />
-                  ))}
-                </div>
-              ) : null}
-              <div className="flex items-center justify-between gap-2 border-t border-dashed border-foreground/12 pt-2.5">
-                <div className="flex items-center gap-2">
-                  <ColorSwatchPicker value={composerColor} onChange={setComposerColor} />
-                  <PaperFooterDivider />
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={gt("添加图片")}
-                          disabled={
-                            !activeEnvironmentId ||
-                            !canOperate ||
-                            creating ||
-                            composerAttachments.length >= MAX_MEMO_IMAGE_ATTACHMENTS
+                  ) : null}
+                  {speech ? <MemoSpeechPreview speech={speech} /> : null}
+                  {composerAttachments.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {composerAttachments.map((attachment) => (
+                        <MemoPendingAttachmentThumb
+                          key={attachment.localKey}
+                          attachment={attachment}
+                          onRemove={() =>
+                            setComposerAttachments((prev) =>
+                              prev.filter((item) => item.localKey !== attachment.localKey),
+                            )
                           }
-                          onClick={() => composerFileInputRef.current?.click()}
-                        >
-                          <ImagePlusIcon className="size-3.5" />
-                        </Button>
+                          onPreview={setPreviewImage}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-foreground/12 pt-2.5">
+                    <div className="flex items-center gap-2">
+                      <ColorSwatchPicker value={composerColor} onChange={setComposerColor} />
+                      <PaperFooterDivider />
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={gt("添加图片")}
+                              disabled={
+                                !activeEnvironmentId ||
+                                !canOperate ||
+                                creating ||
+                                composerAttachments.length >= MAX_MEMO_IMAGE_ATTACHMENTS
+                              }
+                              onClick={() => composerFileInputRef.current?.click()}
+                            >
+                              <ImagePlusIcon className="size-3.5" />
+                            </Button>
+                          }
+                        />
+                        <TooltipPopup side="top">{gt("添加图片（也支持直接粘贴）")}</TooltipPopup>
+                      </Tooltip>
+                      {speech ? (
+                        <MemoSpeechControls
+                          speech={speech}
+                          disabled={!activeEnvironmentId || !canOperate || creating}
+                        />
+                      ) : null}
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={
+                        !activeEnvironmentId ||
+                        !canOperate ||
+                        creating ||
+                        composerTitle.trim().length === 0
                       }
-                    />
-                    <TooltipPopup side="top">{gt("添加图片（也支持直接粘贴）")}</TooltipPopup>
-                  </Tooltip>
+                      onClick={() => void handleCreate()}
+                    >
+                      {creating ? <Spinner className="size-3" /> : <PinIcon className="size-3" />}
+                      <span>{gt("贴上便签")}</span>
+                    </Button>
+                  </div>
                 </div>
-                <Button
-                  type="button"
-                  size="xs"
-                  disabled={
-                    !activeEnvironmentId ||
-                    !canOperate ||
-                    creating ||
-                    composerTitle.trim().length === 0
-                  }
-                  onClick={() => void handleCreate()}
-                >
-                  {creating ? <Spinner className="size-3" /> : <PinIcon className="size-3" />}
-                  <span>{gt("贴上便签")}</span>
-                </Button>
               </div>
-            </div>
-          </div>
+            );
+
+            return activeEnvironmentId ? (
+              <MemoSpeechCardBridge
+                environmentId={activeEnvironmentId}
+                ownerKey="memo:create"
+                containerRef={composerCardRef}
+                title={composerTitle}
+                content={composerContent}
+                titleRef={composerTitleRef}
+                contentRef={composerContentRef}
+                lastFocusedField={composerLastFocusedField}
+                onTitleChange={setComposerTitle}
+                onContentChange={setComposerContent}
+                onEnsureContentExpanded={() => setComposerExpanded(true)}
+                disabled={!canOperate || creating}
+                render={(composerSpeech) => renderComposerBody(composerSpeech)}
+              />
+            ) : (
+              renderComposerBody(null)
+            );
+          })()}
         </div>
 
         {/* Segmented filter bar */}

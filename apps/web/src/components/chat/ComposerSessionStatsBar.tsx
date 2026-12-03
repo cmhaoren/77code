@@ -9,10 +9,12 @@ import { DatabaseIcon, GaugeIcon } from "lucide-react";
 import { memo, type ReactNode, useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
+import { useLarkA2Connected } from "~/speech/larkA2Device";
 
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { LarkA2StatusPill } from "./LarkA2StatusPill";
 import {
   computeContextSegments,
   formatCompactTokenCount,
@@ -30,6 +32,7 @@ export interface ComposerSessionStatsBarProps {
   readonly stats: ThreadSessionStatsData | null;
   readonly liveContextWindow?: ContextWindowSnapshot | null;
   readonly onOpenStats?: (() => void) | undefined;
+  readonly trailing?: ReactNode;
   readonly className?: string;
 }
 
@@ -61,6 +64,7 @@ export function ComposerSessionStatsBar({
   stats,
   liveContextWindow = null,
   onOpenStats,
+  trailing = null,
   className,
 }: ComposerSessionStatsBarProps) {
   const turns = stats?.turns ?? 0;
@@ -73,7 +77,7 @@ export function ComposerSessionStatsBar({
   const showActivity = turns > 0 || steps > 0;
   const showUsage = tokenUsage !== null && tokenUsage.totalTokens > 0;
   const showContext = effectiveContext !== null;
-  if (!showActivity && !showUsage && !showContext) return null;
+  if (!showActivity && !showUsage && !showContext && !trailing) return null;
 
   return (
     <div
@@ -97,6 +101,7 @@ export function ComposerSessionStatsBar({
       {effectiveContext !== null ? (
         <ContextPill breakdown={effectiveContext} onOpenStats={onOpenStats} />
       ) : null}
+      {trailing}
     </div>
   );
 }
@@ -445,12 +450,15 @@ export const ThreadSessionStatsBarHost = memo(function ThreadSessionStatsBarHost
     wasWorking.current = props.isWorking;
   }, [props.isWorking, refresh]);
 
-  if (query.data === null) return null;
+  const larkA2Connected = useLarkA2Connected();
+
+  if (query.data === null && !larkA2Connected) return null;
   return (
     <ComposerSessionStatsBar
       liveContextWindow={props.liveContextWindow ?? null}
       onOpenStats={refresh}
       stats={query.data}
+      trailing={larkA2Connected ? <LarkA2StatusPill /> : null}
     />
   );
 });

@@ -20,6 +20,7 @@ import {
   loadWindowsForegroundApi,
 } from "./WindowsForeground.ts";
 import { startWindowsForegroundFocusThread } from "./WindowsForegroundFocusThread.ts";
+import { installLarkA2HidHandlers } from "./larkA2Hid.ts";
 
 function windowsForegroundFocusTarget(window: Electron.BrowserWindow) {
   return {
@@ -244,7 +245,11 @@ export const make = Effect.gen(function* () {
       return Effect.try({
         try: () => {
           const window = new Electron.BrowserWindow(options);
-          if (behavior?.auxiliary === true) auxiliaryWindows.add(window);
+          if (behavior?.auxiliary === true) {
+            auxiliaryWindows.add(window);
+          } else {
+            installLarkA2HidHandlers(window.webContents?.session);
+          }
           if (options.titleBarOverlay !== undefined && options.titleBarOverlay !== false) {
             titleBarOverlayWindows.add(window);
           }
