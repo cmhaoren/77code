@@ -13,6 +13,7 @@ import { observeResize } from "~/lib/observeResize";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { HtmlRenderCopyImageButton } from "./HtmlRenderCopyImageButton";
 
 export function HtmlRenderDialog(props: {
   readonly src: string;
@@ -101,6 +102,14 @@ export function HtmlRenderDialog(props: {
               >
                 <PlusIcon />
               </Button>
+              <HtmlRenderCopyImageButton
+                htmlRender={props.htmlRender}
+                width={width}
+                size="icon-sm"
+                variant="overlay"
+                tooltipSide="top"
+                resolveUrl={async () => props.src}
+              />
             </div>
           </div>
         </div>

@@ -16,6 +16,7 @@ import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { HtmlRenderCopyImageButton } from "./HtmlRenderCopyImageButton";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
 import { observeResize } from "~/lib/observeResize";
 
@@ -100,6 +101,15 @@ export function HtmlRenderFrame(props: {
             onFullscreenChange={onFullscreenChange}
           />
           <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+            <HtmlRenderCopyImageButton
+              htmlRender={props.htmlRender}
+              width={width}
+              resolveUrl={async () =>
+                loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
+                  ? src
+                  : await refresh().catch(() => null)
+              }
+            />
             <Tooltip>
               <TooltipTrigger
                 render={

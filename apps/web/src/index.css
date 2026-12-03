@@ -2867,3 +2867,65 @@ code {
     display: none;
   }
 }
+
+/* Offscreen host and capture surface for copying an assistant message as a PNG.
+   Keep within the viewport with opacity: 0 so Chromium loads lazy images inside the card. */
+.message-image-capture-host {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.message-image-capture-card {
+  width: 720px;
+  box-sizing: border-box;
+  padding: 28px 32px;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--app-font-size, 15px);
+  line-height: 1.65;
+}
+
+.message-image-capture-card[data-capture-combined="true"] {
+  width: 728px;
+  padding: 0 8px;
+}
+
+[data-message-image-capture] *,
+[data-message-image-capture] *::before,
+[data-message-image-capture] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+[data-message-image-capture] .chat-markdown-codeblock-header button {
+  display: none !important;
+}
+
+[data-message-image-capture] .chat-markdown-codeblock pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: visible;
+}
+
+[data-message-image-capture] .chat-markdown-table-container > :first-child {
+  overflow: visible !important;
+}
+
+[data-message-image-capture] .chat-markdown-table-container [data-slot="scroll-area-viewport"] {
+  overflow: visible !important;
+  mask-image: none !important;
+  -webkit-mask-image: none !important;
+}
+
+[data-message-image-capture] .chat-markdown-table-container [data-slot="scroll-area-scrollbar"],
+[data-message-image-capture] .chat-markdown-table-container > div:last-child:has(button) {
+  display: none !important;
+}

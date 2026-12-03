@@ -1,6 +1,8 @@
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
+import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { MessageId, type RunId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
 import { memo, use, useState } from "react";
@@ -28,6 +30,7 @@ import {
   useQuietThreadShell,
 } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { MessageCopyImageButton } from "./MessageCopyImageButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -40,6 +43,10 @@ import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./time
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { resolveAssetUrl } from "~/assets/assetUrls";
+import { assetEnvironment } from "~/state/assets";
+import { usePreparedConnection } from "~/state/session";
+import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { vcsEnvironment } from "../../state/vcs";
 
 const NO_VCS_STATUS = Atom.make(AsyncResult.initial());
@@ -255,6 +262,12 @@ function AssistantMessageMeta({
         showCopyButton={showCopyButton}
         streaming={copyStreaming}
       />
+      <AssistantCopyImageButton
+        message={message}
+        projectedItem={projectedItem}
+        showCopyButton={showCopyButton}
+        streaming={copyStreaming}
+      />
       {projectedItem?.item.type === "assistant_message" ? (
         <AssistantForkButton projectedItem={projectedItem} />
       ) : null}
@@ -358,6 +371,90 @@ function AssistantCopyButton({
   }
 
   return <MessageCopyButton text={assistantCopyState.text ?? ""} variant="ghost" />;
+}
+
+function AssistantCopyImageButton({
+  message,
+  projectedItem,
+  showCopyButton,
+  streaming,
+}: {
+  message: ChatMessage;
+  projectedItem?: Extract<TimelineRow, { kind: "message" }>["projectedItem"];
+  showCopyButton: boolean;
+  streaming: boolean;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const preparedConnection = usePreparedConnection(ctx.activeThreadEnvironmentId);
+  const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
+    reportFailure: false,
+    refresh: true,
+  });
+  const assistantCopyState = resolveAssistantMessageCopyState({
+    text: message.text ?? null,
+    showCopyButton,
+    streaming,
+  });
+
+  if (!assistantCopyState.visible) {
+    return null;
+  }
+
+  const resolveHtmlRenderUrls = async (): Promise<ReadonlyArray<string>> => {
+    if (!ctx.threadRef || !projectedItem) return [];
+    const { collectPrecedingTurnHtmlRenders } = await import("./messageImageCapture");
+    const references = collectPrecedingTurnHtmlRenders(
+      readThreadTurnItems(ctx.threadRef),
+      projectedItem,
+    );
+    if (references.length === 0) return [];
+    const httpBaseUrl =
+      preparedConnection._tag === "Some" ? preparedConnection.value.httpBaseUrl : null;
+    if (httpBaseUrl === null) {
+      throw new Error("Reconnect to the environment and try again.");
+    }
+    const urls: Array<string> = [];
+    for (const reference of references) {
+      const result = await createAssetUrl({
+        environmentId: ctx.activeThreadEnvironmentId,
+        input: {
+          resource: {
+            _tag: "attachment",
+            attachmentId: reference.attachmentId,
+            fileName: htmlRenderFileName(reference.title),
+            mimeType: "text/html",
+            disposition: "inline",
+          },
+        },
+      });
+      if (result._tag === "Failure") {
+        throw squashAtomCommandFailure(result);
+      }
+      const resolvedUrl = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
+      if (resolvedUrl === null) {
+        throw new Error("Reconnect to the environment and try again.");
+      }
+      urls.push(resolvedUrl);
+    }
+    return urls;
+  };
+
+  return (
+    <MessageCopyImageButton
+      text={assistantCopyState.text ?? ""}
+      cwd={ctx.markdownCwd}
+      agentDirectories={() =>
+        ctx.threadRef && projectedItem
+          ? agentWorkingDirectories(readThreadTurnItems(ctx.threadRef), projectedItem)
+          : []
+      }
+      threadRef={ctx.threadRef ?? undefined}
+      skills={ctx.skills}
+      headingLevelOffset={MESSAGE_HEADING_LEVEL}
+      resolveHtmlRenderUrls={resolveHtmlRenderUrls}
+      variant="ghost"
+    />
+  );
 }
 
 export function ProposedPlanTimelineRow({
