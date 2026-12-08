@@ -5,6 +5,7 @@ import * as AcpWireSchema from "effect-acp/schema-v1";
 
 import {
   extractAntigravityElicitationForm,
+  extractAntigravityPlanUpdate,
   extractAntigravityUserInputQuestion,
   antigravityApprovalOptions,
   antigravitySubagentOutput,
@@ -1092,5 +1093,67 @@ describe("Antigravity background command stalls", () => {
     for (const kind of ["read", "other"]) {
       expect(antigravityToolCanStall(toolCall({ kind, title: "Read file" }))).toBe(false);
     }
+  });
+});
+
+describe("extractAntigravityPlanUpdate", () => {
+  it("projects update_steps tool calls into ACP item plan updates", () => {
+    for (const title of ["Run update_steps", "Running update_steps", "update_steps"]) {
+      expect(
+        extractAntigravityPlanUpdate({
+          toolCallId: "call_1",
+          kind: "other",
+          title,
+          status: "completed",
+          data: {
+            rawInput: {
+              steps: [
+                { title: "Inspect protocol", status: "done" },
+                { title: "Map steps", status: "in_progress" },
+                { title: "Skip old path", status: "skipped" },
+                { title: "Run checks", status: "pending" },
+                { title: "   ", status: "pending" },
+              ],
+            },
+          },
+        }),
+      ).toEqual({
+        nativePlanId: "legacy",
+        kind: "items",
+        plan: [
+          { step: "Inspect protocol", status: "completed" },
+          { step: "Map steps", status: "inProgress" },
+          { step: "Skip old path", status: "cancelled" },
+          { step: "Run checks", status: "pending" },
+        ],
+      });
+    }
+  });
+
+  it("ignores unrelated tools and empty or malformed step payloads", () => {
+    expect(
+      extractAntigravityPlanUpdate({
+        toolCallId: "call_2",
+        kind: "other",
+        title: "Read file",
+        data: { rawInput: { steps: [{ title: "Not a plan", status: "pending" }] } },
+      }),
+    ).toBeUndefined();
+    expect(
+      extractAntigravityPlanUpdate({
+        toolCallId: "call_3",
+        kind: "other",
+        title: "Run update_steps",
+        data: { rawInput: { steps: [] } },
+      }),
+    ).toBeUndefined();
+    expect(
+      extractAntigravityPlanUpdate({
+        toolCallId: "call_4",
+        kind: "other",
+        title: "Run update_steps",
+        data: {},
+      }),
+    ).toBeUndefined();
   });
 });

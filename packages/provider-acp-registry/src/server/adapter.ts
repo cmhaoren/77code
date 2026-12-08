@@ -26,7 +26,11 @@ import {
 } from "./copilotAcp.ts";
 import { prefersHttpMcpTransport } from "./mcpTransport.ts";
 import { isDeepSeekHarnessInstance } from "./deepseekIdentity.ts";
-import { createDeepSeekApigotoFailover, deepseekPromptFailure } from "./deepseekAcp.ts";
+import {
+  createDeepSeekApigotoFailover,
+  deepseekPromptFailure,
+  extractDeepSeekPlanUpdate,
+} from "./deepseekAcp.ts";
 import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
 import { AcpRegistrySettings } from "../settings.ts";
@@ -151,12 +155,17 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
  */
 function makeDeepSeekFlavor(): Pick<
   AcpAdapterV2Flavor,
-  "alwaysSetModel" | "promptFailure" | "resolvePromptErrorFailoverModel" | "applyModelSelection"
+  | "alwaysSetModel"
+  | "promptFailure"
+  | "resolvePromptErrorFailoverModel"
+  | "applyModelSelection"
+  | "extractPlanUpdate"
 > {
   const failover = createDeepSeekApigotoFailover();
   return {
     alwaysSetModel: true,
     promptFailure: deepseekPromptFailure,
+    extractPlanUpdate: extractDeepSeekPlanUpdate,
     resolvePromptErrorFailoverModel: failover.resolvePromptErrorFailoverModel,
     applyModelSelection: Effect.fn("applyModelSelection")(function* ({
       runtime,

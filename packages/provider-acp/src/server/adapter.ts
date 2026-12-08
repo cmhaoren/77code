@@ -644,6 +644,7 @@ export interface AcpAdapterV2Flavor {
   readonly isProvisionalSubagentTool?: (toolCall: AcpToolCallState) => boolean;
   readonly normalizeToolCall?: (toolCall: AcpToolCallState) => AcpToolCallState;
   readonly isCancelledToolCall?: (payload: unknown) => boolean;
+  readonly extractPlanUpdate?: (toolCall: AcpToolCallState) => AcpPlanUpdate | undefined;
   readonly extractProposedPlanMarkdown?: (toolCall: AcpToolCallState) => string | undefined;
   readonly extractBackgroundTaskId?: (toolCall: AcpToolCallState) => string | undefined;
   /** Distinguishes commands from monitors when lifecycle notifications omit their kind. */
@@ -1997,13 +1998,17 @@ function acpPostSettleMonitorPromptShouldSuppress(
 
 export function acpCompletedTurnShouldTerminalizeTool(
   tool: AcpToolCallState & { readonly backgroundCommandTaskId?: string },
-  flavor: Pick<AcpAdapterV2Flavor, "extractBackgroundTaskId" | "extractSubagentUpdate">,
+  flavor: Pick<
+    AcpAdapterV2Flavor,
+    "extractBackgroundTaskId" | "extractSubagentUpdate" | "extractPlanUpdate"
+  >,
 ): boolean {
   const status = toolStatus(tool.status);
   if (status !== "pending" && status !== "running") return false;
   // Progress output replaces the start ACK, so the registered task id outlives it.
   if (tool.backgroundCommandTaskId !== undefined) return false;
   if (flavor.extractBackgroundTaskId?.(tool) !== undefined) return false;
+  if (flavor.extractPlanUpdate?.(tool) !== undefined) return false;
   return flavor.extractSubagentUpdate?.(tool) === undefined;
 }
 
@@ -4737,6 +4742,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return;
             }
           }
+          const planUpdate =
+            toolCall.status === "failed" ? undefined : flavor.extractPlanUpdate?.(toolCall);
+          if (planUpdate !== undefined) {
+            if (projectedStatus === undefined) {
+              yield* emitPlan(context, planUpdate, false);
+            }
+            // Keep updating a tool row only if an earlier frame without arguments already emitted one.
+            if (!context.toolStartedAt.has(toolCall.toolCallId)) {
+              yield* rearmDeferredFinalize(context);
+              return;
+            }
+          }
           if (
             stoppedStatus === undefined &&
             !shouldPersistToolUpdate(
@@ -5146,11 +5163,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (planState === undefined) {
             const nativeItemId = `${context.nativeTurnId}:plan:${encodeURIComponent(update.nativePlanId)}`;
             planState = {
-              id: yield* idAllocator.allocate.plan({
-                threadId: context.input.threadId,
-                runId: context.input.runId,
-                driver,
-              }),
+              id: yield* idAllocator.allocate
+                .plan({
+                  threadId: context.input.threadId,
+                  runId: context.input.runId,
+                  driver,
+                })
+                .pipe(Effect.orDie),
               startedAt: now,
               origin: {
                 runId: context.input.runId,

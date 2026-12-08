@@ -1,5 +1,7 @@
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
+import type { AcpPlanUpdate, AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import * as Predicate from "effect/Predicate";
 
 const APIGOTO_ROUTE_PROVIDER = /^apigoto(?:[-_][a-z0-9]+|\d+)?$/iu;
 const CONTEXT_WINDOW_ERROR =
@@ -265,4 +267,65 @@ export function createDeepSeekApigotoFailover(
     };
 
   return { resolvePreferredModelId, resolvePromptErrorFailoverModel };
+}
+
+const DEEPSEEK_TODO_WRITE_TITLES = new Set([
+  "todo_write",
+  "todowrite",
+  "run todo_write",
+  "running todo_write",
+]);
+
+function normalizeDeepSeekTodoStatus(
+  status: unknown,
+): "pending" | "inProgress" | "completed" | "cancelled" {
+  switch (typeof status === "string" ? status.trim().toLowerCase() : "") {
+    case "completed":
+    case "done":
+      return "completed";
+    case "in_progress":
+    case "inprogress":
+    case "running":
+      return "inProgress";
+    case "cancelled":
+    case "canceled":
+    case "skipped":
+      return "cancelled";
+    default:
+      return "pending";
+  }
+}
+
+/**
+ * DeepSeek Harness emits `todo_write` as a regular tool call instead of an ACP `plan` update.
+ * Project its todo items onto the turn's `todo_list` plan artifact.
+ */
+export function extractDeepSeekPlanUpdate(toolCall: AcpToolCallState): AcpPlanUpdate | undefined {
+  if (
+    toolCall.title === undefined ||
+    !DEEPSEEK_TODO_WRITE_TITLES.has(toolCall.title.trim().toLowerCase())
+  ) {
+    return undefined;
+  }
+  const rawInput = toolCall.data.rawInput;
+  if (!Predicate.isObject(rawInput) || !Array.isArray(rawInput.todos)) {
+    return undefined;
+  }
+  const plan = rawInput.todos.flatMap((entry) => {
+    if (!Predicate.isObject(entry)) return [];
+    const content =
+      typeof entry.content === "string"
+        ? entry.content.trim()
+        : typeof entry.title === "string"
+          ? entry.title.trim()
+          : "";
+    if (content.length === 0) return [];
+    return [{ step: content, status: normalizeDeepSeekTodoStatus(entry.status) }];
+  });
+  if (plan.length === 0) return undefined;
+  return {
+    nativePlanId: "legacy",
+    kind: "items",
+    plan,
+  };
 }

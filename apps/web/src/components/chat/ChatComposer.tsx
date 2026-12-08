@@ -311,6 +311,7 @@ import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { TeamOrchestrationDialog } from "./TeamOrchestrationDialog";
 import { SquadControlBar } from "./SquadControlBar";
+import { ComposerTodoBar } from "./ComposerTodoBar";
 import { SquadControlDialog } from "./SquadControlDialog";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
@@ -3923,6 +3924,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
+          {routeKind === "server" && activeThreadId !== null ? (
+            <ComposerTodoBar
+              key={`${environmentId}:${activeThreadId}`}
+              environmentId={environmentId}
+              threadId={activeThreadId}
+              activeThread={activeThread ?? null}
+              isWorking={phase === "running"}
+              hasPendingInteraction={pendingApprovals.length > 0 || pendingUserInputs.length > 0}
+              fillWidth={shelfItems.length > 0 || showComposerTopDrawer}
+            />
+          ) : null}
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">

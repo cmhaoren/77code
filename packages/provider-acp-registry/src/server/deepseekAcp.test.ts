@@ -4,6 +4,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import {
   createDeepSeekApigotoFailover,
   deepseekPromptFailure,
+  extractDeepSeekPlanUpdate,
   isApigotoFailoverError,
   isApigotoRouteProvider,
   parseDeepSeekModelValue,
@@ -298,6 +299,58 @@ describe("createDeepSeekApigotoFailover", () => {
         currentModelId: apigoto2,
         availableModelIds: [apigoto1, apigoto2],
         triedModelIds: new Set([apigoto2, apigoto1]),
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe("extractDeepSeekPlanUpdate", () => {
+  it("projects todo_write tool calls into ACP item plan updates", () => {
+    expect(
+      extractDeepSeekPlanUpdate({
+        toolCallId: "call_1",
+        kind: "other",
+        title: "todo_write",
+        status: "completed",
+        data: {
+          rawInput: {
+            todos: [
+              { content: "Read contracts", status: "completed" },
+              { content: "Implement fix", status: "in_progress" },
+              { content: "Drop unused task", status: "cancelled" },
+              { content: "Run tests", status: "pending" },
+              { content: "  ", status: "pending" },
+            ],
+          },
+        },
+      }),
+    ).toEqual({
+      nativePlanId: "legacy",
+      kind: "items",
+      plan: [
+        { step: "Read contracts", status: "completed" },
+        { step: "Implement fix", status: "inProgress" },
+        { step: "Drop unused task", status: "cancelled" },
+        { step: "Run tests", status: "pending" },
+      ],
+    });
+  });
+
+  it("ignores unrelated tools and empty todo lists", () => {
+    expect(
+      extractDeepSeekPlanUpdate({
+        toolCallId: "call_2",
+        kind: "other",
+        title: "read",
+        data: { rawInput: { todos: [{ content: "Not a todo tool", status: "pending" }] } },
+      }),
+    ).toBeUndefined();
+    expect(
+      extractDeepSeekPlanUpdate({
+        toolCallId: "call_3",
+        kind: "other",
+        title: "todo_write",
+        data: { rawInput: { todos: [] } },
       }),
     ).toBeUndefined();
   });

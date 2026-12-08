@@ -13,7 +13,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as AcpWireSchema from "effect-acp/schema-v1";
 
 import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
-import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
+import type { AcpPlanUpdate, AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
 
 import {
   ANTIGRAVITY_EDIT_DIFF_OMITTED,
@@ -845,6 +845,61 @@ const ANTIGRAVITY_SUBAGENT_TITLES = new Set([
   // agy 1.5 auto-approved calls.
   "Run invoke_subagent",
 ]);
+
+const ANTIGRAVITY_UPDATE_STEPS_TITLES = new Set([
+  "Run update_steps",
+  "Running update_steps",
+  "Run update_steps?",
+  "update_steps",
+]);
+
+function normalizeAntigravityStepStatus(
+  status: unknown,
+): "pending" | "inProgress" | "completed" | "cancelled" {
+  switch (typeof status === "string" ? status.trim().toLowerCase() : "") {
+    case "done":
+    case "completed":
+      return "completed";
+    case "in_progress":
+    case "inprogress":
+    case "running":
+      return "inProgress";
+    case "skipped":
+    case "cancelled":
+    case "canceled":
+      return "cancelled";
+    default:
+      return "pending";
+  }
+}
+
+/**
+ * Antigravity emits `update_steps` as a regular tool call instead of an ACP `plan` update.
+ * Project its step checklist onto the turn's `todo_list` plan artifact.
+ */
+export function extractAntigravityPlanUpdate(
+  toolCall: AcpToolCallState,
+): AcpPlanUpdate | undefined {
+  if (toolCall.title === undefined || !ANTIGRAVITY_UPDATE_STEPS_TITLES.has(toolCall.title.trim())) {
+    return undefined;
+  }
+  const rawInput = toolCall.data.rawInput;
+  if (!Predicate.isObject(rawInput) || !Array.isArray(rawInput.steps)) {
+    return undefined;
+  }
+  const plan = rawInput.steps.flatMap((entry) => {
+    if (!Predicate.isObject(entry)) return [];
+    const title = typeof entry.title === "string" ? entry.title.trim() : "";
+    if (title.length === 0) return [];
+    return [{ step: title, status: normalizeAntigravityStepStatus(entry.status) }];
+  });
+  if (plan.length === 0) return undefined;
+  return {
+    nativePlanId: "legacy",
+    kind: "items",
+    plan,
+  };
+}
 
 /** The ACP agent reports subagent calls as ordinary tools without child IDs or models. */
 export function classifyAntigravitySubagentToolCall(

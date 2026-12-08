@@ -2505,3 +2505,105 @@ describe("AntigravityAdapterV2 session system prompt", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("AntigravityAdapterV2 update_steps todo list projection", () => {
+  it.effect(
+    "projects update_steps updates into one turn todo_list without duplicate dynamic_tool rows",
+    () =>
+      Effect.gen(function* () {
+        const { startTurn, throughTerminal } = yield* openSessionWithRunningCommand(
+          { IsDaemon: true },
+          undefined,
+          undefined,
+          {
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_steps_1",
+                kind: "other",
+                title: "Run update_steps",
+                status: "in_progress",
+                rawInput: {
+                  steps: [
+                    { title: "Inspect adapter", status: "done" },
+                    { title: "Emit todo list", status: "in_progress" },
+                    { title: "Verify tests", status: "pending" },
+                  ],
+                },
+              },
+              {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "call_steps_1",
+                status: "completed",
+                rawOutput: "OK",
+              },
+              // Leave a second update in_progress at turn end to ensure terminalization does not emit a dynamic_tool.
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_steps_2",
+                kind: "other",
+                title: "Run update_steps",
+                status: "in_progress",
+                rawInput: {
+                  steps: [
+                    { title: "Inspect adapter", status: "done" },
+                    { title: "Emit todo list", status: "done" },
+                    { title: "Verify tests", status: "done" },
+                  ],
+                },
+              },
+              // Failed update_steps calls stay visible as failed tool calls and do not overwrite the todo_list.
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_steps_failed",
+                kind: "other",
+                title: "Run update_steps",
+                status: "failed",
+                rawInput: {
+                  steps: [{ title: "Broken update", status: "pending" }],
+                },
+                rawOutput: "invalid steps",
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        const turnEvents = yield* throughTerminal;
+        const planEvents = turnEvents.flatMap((event) =>
+          event.type === "plan.updated" ? [event] : [],
+        );
+        const todoItems = turnEvents.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "todo_list"
+            ? [event.turnItem]
+            : [],
+        );
+        const dynamicStepTools = turnEvents.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "Run update_steps"
+            ? [event.turnItem]
+            : [],
+        );
+
+        assert.isAtLeast(planEvents.length, 2);
+        assert.equal(new Set(planEvents.map((event) => event.plan.id)).size, 1);
+        const lastPlan = planEvents.at(-1)?.plan;
+        assert.equal(lastPlan?.kind, "todo_list");
+        assert.equal(lastPlan?.status, "completed");
+        if (lastPlan?.kind === "todo_list") {
+          assert.deepEqual(
+            lastPlan.steps.map((step) => ({ text: step.text, status: step.status })),
+            [
+              { text: "Inspect adapter", status: "completed" },
+              { text: "Emit todo list", status: "completed" },
+              { text: "Verify tests", status: "completed" },
+            ],
+          );
+        }
+        assert.equal(new Set(todoItems.map((item) => item.id)).size, 1);
+        assert.lengthOf(dynamicStepTools, 1);
+        assert.equal(dynamicStepTools[0]?.nativeItemRef?.nativeId, "call_steps_failed");
+        assert.equal(dynamicStepTools[0]?.status, "failed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
