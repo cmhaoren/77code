@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { getQuestionAnswerPreview, getQuestionAnswerText } from "./userInput.js";
+import {
+  formatQuestionAnswerCopyText,
+  getQuestionAnswerItems,
+  getQuestionAnswerPreview,
+  getQuestionAnswerText,
+} from "./userInput.js";
 
 // Shape the web client submits for an answer holding a review-comment chip.
 const answerWithReviewComment = [
@@ -35,5 +40,34 @@ describe("question answer display", () => {
     const typedXml =
       'Use this XML literally: <t3_context version="1"><context kind="review-comment" id="example">keep me</context></t3_context>';
     expect(getQuestionAnswerText(typedXml)).toBe(typedXml);
+  });
+
+  it("collects structured Q&A items and formats copy text for single and multiple questions", () => {
+    const single = {
+      requestId: "request-single",
+      answers: { q1: "  Hide on new threads  " },
+      attachmentsByQuestionId: {},
+      questionTextById: { q1: "  Where should the pill live?  " },
+    };
+    expect(getQuestionAnswerItems(single)).toEqual([
+      {
+        questionId: "q1",
+        questionText: "Where should the pill live?",
+        answerText: "Hide on new threads",
+        attachments: [],
+      },
+    ]);
+    expect(formatQuestionAnswerCopyText(single)).toBe("Hide on new threads");
+
+    const multi = {
+      requestId: "request-multi",
+      answers: { q1: "PostgreSQL", q2: ["Docker", "Fly.io"], q3: "" },
+      attachmentsByQuestionId: {},
+      questionTextById: { q1: "Database?", q2: "Deploy target?", q3: "" },
+    };
+    expect(getQuestionAnswerItems(multi)).toHaveLength(2);
+    expect(formatQuestionAnswerCopyText(multi)).toBe(
+      "Database?\nPostgreSQL\n\nDeploy target?\nDocker, Fly.io",
+    );
   });
 });

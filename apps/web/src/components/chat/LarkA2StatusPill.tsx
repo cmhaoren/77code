@@ -13,12 +13,7 @@ import {
   UnplugIcon,
 } from "lucide-react";
 
-import {
-  larkA2Device,
-  useLarkA2Connected,
-  useLarkA2Device,
-  type LarkA2Snapshot,
-} from "~/speech/larkA2Device";
+import { larkA2Device, useLarkA2Device, type LarkA2Snapshot } from "~/speech/larkA2Device";
 import { canControlLarkA2Noise, type LarkA2NoiseLevel } from "~/speech/larkA2Protocol";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
@@ -421,24 +416,5 @@ export function LarkA2SettingsRow() {
         </div>
       ) : null}
     </SettingsRow>
-  );
-}
-
-/**
- * Fallback bottom strip for draft threads (where no session stats bar is mounted)
- * so a connected LARK A2 device still appears in the same row under the composer.
- */
-export function LarkA2SessionStripFallback() {
-  const connected = useLarkA2Connected();
-  if (!connected) {
-    return null;
-  }
-  return (
-    <div
-      data-slot="composer-session-stats"
-      className="surface-glass relative flex w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 px-2 pt-1.5 text-xs text-muted-foreground"
-    >
-      <LarkA2StatusPill />
-    </div>
   );
 }

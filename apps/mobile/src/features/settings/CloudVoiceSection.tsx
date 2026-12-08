@@ -27,6 +27,7 @@ import { ScrollView, TextInput, View } from "react-native";
 import { Sheet } from "../../components/ui/Sheet";
 import * as Dialog from "../../components/ui/Dialog";
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -300,18 +301,22 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
                 key={provider}
                 label={label}
                 leading={
-                  <ProviderIcon
-                    provider={
-                      provider === "openai"
-                        ? "codex"
-                        : provider === "xai"
-                          ? "grok"
-                          : provider === "google"
-                            ? "antigravity"
-                            : provider
-                    }
-                    size={20}
-                  />
+                  provider === "mimo" ? (
+                    <SymbolView name="mic" size={18} tintColorClassName="accent-foreground" />
+                  ) : (
+                    <ProviderIcon
+                      provider={
+                        provider === "openai"
+                          ? "codex"
+                          : provider === "xai"
+                            ? "grok"
+                            : provider === "google"
+                              ? "antigravity"
+                              : provider
+                      }
+                      size={20}
+                    />
+                  )
                 }
                 selected={isActive}
                 separated={index > 0}
@@ -474,7 +479,11 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
                 }
                 placeholder={
                   source?.referencePlaceholder ??
-                  (key ? gt("Saved key · enter a new one to replace") : gt("API key"))
+                  (key
+                    ? gt("Saved key · enter a new one to replace")
+                    : provider === "mimo"
+                      ? "sk-… / tp-… / ttp-…"
+                      : gt("API key"))
                 }
                 secureTextEntry={sourceId === null}
                 autoCapitalize="none"

@@ -57,6 +57,7 @@ it.effect.each(["openai", "xai"] as const)("sends only to %s using its own saved
       xai: true,
       openrouter: false,
       google: false,
+      mimo: false,
     });
     yield* Effect.flip(transcribe(new Uint8Array(3)));
     expect(upstream).not.toHaveBeenCalled();
@@ -359,5 +360,143 @@ it.effect(
         provider: "google",
         reason: "unavailable",
       });
+    }),
+);
+
+it.effect(
+  "sends Xiaomi MiMo audio to chat completions and auto-routes standard vs Token Plan keys",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "你好，这是 小米 语音转写测试。",
+              },
+            },
+          ],
+        }),
+      );
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+            Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          ),
+        ),
+      );
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      const run = (overrides?: Partial<typeof DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS>) =>
+        service
+          .transcribe("mimo", pcm, {
+            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            ...overrides,
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "mimo",
+        reason: "missing-key",
+      });
+
+      // Standard pay-as-you-go key (`sk-`) routes to api.xiaomimimo.com.
+      yield* service.setKey("mimo", Redacted.make("sk-mimo-standard-fixture"));
+      expect((yield* service.configured).mimo).toBe(true);
+
+      const text = yield* run({
+        speechLanguage: "zh",
+        speechCustomWords: [{ term: "Xiaomi MiMo", aliases: ["小米"] }],
+        speechRemoveFillerWords: true,
+      });
+      expect(text).toBe("你好，这是 Xiaomi MiMo 语音转写测试。");
+
+      const [standardUrl, standardInit] = upstream.mock.calls[0]!;
+      expect(String(standardUrl)).toBe("https://api.xiaomimimo.com/v1/chat/completions");
+      expect(standardInit?.redirect).toBe("error");
+      const standardHeaders = new Headers(standardInit?.headers);
+      expect(standardHeaders.get("authorization")).toBe("Bearer sk-mimo-standard-fixture");
+      expect(standardHeaders.get("content-type")).toContain("application/json");
+
+      const body = JSON.parse(
+        yield* Effect.promise(() => new Response(standardInit?.body).text()),
+      ) as {
+        model: string;
+        asr_options: { language: string };
+        messages: Array<{
+          role: string;
+          content: Array<{
+            type: string;
+            input_audio: { data: string; format: string };
+          }>;
+        }>;
+      };
+      expect(body).toMatchObject({
+        model: "mimo-v2.5-asr",
+        asr_options: { language: "zh" },
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "input_audio", input_audio: { format: "wav" } }],
+          },
+        ],
+      });
+      const dataUrl = body.messages[0]!.content[0]!.input_audio.data;
+      expect(dataUrl.startsWith("data:audio/wav;base64,")).toBe(true);
+      const wav = Buffer.from(dataUrl.slice("data:audio/wav;base64,".length), "base64");
+      expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+      expect(wav.readInt16LE(46)).toBe(16384);
+
+      // Personal Token Plan key (`tp-`) routes to token-plan-cn.xiaomimimo.com; unsupported language falls back to auto.
+      yield* service.setKey("mimo", Redacted.make("tp-mimo-personal-fixture"));
+      yield* run({ speechLanguage: "ja" });
+      const [tpUrl, tpInit] = upstream.mock.calls[1]!;
+      expect(String(tpUrl)).toBe("https://token-plan-cn.xiaomimimo.com/v1/chat/completions");
+      expect(new Headers(tpInit?.headers).get("authorization")).toBe(
+        "Bearer tp-mimo-personal-fixture",
+      );
+      const tpBody = JSON.parse(
+        yield* Effect.promise(() => new Response(tpInit?.body).text()),
+      ) as typeof body;
+      expect(tpBody.asr_options).toEqual({ language: "auto" });
+
+      // Team Token Plan key (`ttp-`) also routes to token-plan-cn.xiaomimimo.com; English passes `en`.
+      yield* service.setKey("mimo", Redacted.make("ttp-mimo-team-fixture"));
+      upstream.mockResolvedValueOnce(
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: [{ type: "text", text: "Hello from team plan" }],
+              },
+            },
+          ],
+        }),
+      );
+      expect(yield* run({ speechLanguage: "en" })).toBe("Hello from team plan");
+      const [ttpUrl, ttpInit] = upstream.mock.calls[2]!;
+      expect(String(ttpUrl)).toBe("https://token-plan-cn.xiaomimimo.com/v1/chat/completions");
+      const ttpBody = JSON.parse(
+        yield* Effect.promise(() => new Response(ttpInit?.body).text()),
+      ) as typeof body;
+      expect(ttpBody.asr_options).toEqual({ language: "en" });
+
+      // Error mappings: 401/403 -> rejected-key, 404 -> model-unavailable, 429 -> rate-limit, invalid body -> unavailable.
+      upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      expect(yield* Effect.flip(run())).toMatchObject({ provider: "mimo", reason: "rejected-key" });
+
+      upstream.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "mimo",
+        reason: "model-unavailable",
+      });
+
+      upstream.mockResolvedValueOnce(new Response(null, { status: 429 }));
+      expect(yield* Effect.flip(run())).toMatchObject({ provider: "mimo", reason: "rate-limit" });
+
+      upstream.mockResolvedValueOnce(Response.json({ choices: [] }));
+      expect(yield* Effect.flip(run())).toMatchObject({ provider: "mimo", reason: "unavailable" });
     }),
 );

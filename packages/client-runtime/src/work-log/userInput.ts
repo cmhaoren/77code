@@ -1,5 +1,15 @@
-import { type UserInputAttachmentAnswerPayload } from "@t3tools/contracts";
+import {
+  type UserInputAttachmentAnswerPayload,
+  type UserInputAttachments,
+} from "@t3tools/contracts";
 import { composerContextProviderTextForDisplay } from "@t3tools/shared/composerContextReferences";
+
+export interface QuestionAnswerItem {
+  readonly questionId: string;
+  readonly questionText: string;
+  readonly answerText: string;
+  readonly attachments: ReadonlyArray<UserInputAttachments[string][number]>;
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -43,4 +53,43 @@ export function hasQuestionAnswer(answer: UserInputAttachmentAnswerPayload): boo
     Object.values(answer.answers).some(getQuestionAnswerText) ||
     Object.values(answer.attachmentsByQuestionId).some((attachments) => attachments.length > 0)
   );
+}
+
+export function getQuestionAnswerItems(
+  answer: UserInputAttachmentAnswerPayload,
+): ReadonlyArray<QuestionAnswerItem> {
+  const questionIds = [
+    ...new Set([
+      ...Object.keys(answer.questionTextById ?? {}),
+      ...Object.keys(answer.answers),
+      ...Object.keys(answer.attachmentsByQuestionId),
+    ]),
+  ];
+  return questionIds
+    .map((questionId) => ({
+      questionId,
+      questionText: answer.questionTextById?.[questionId]?.trim() ?? "",
+      answerText: getQuestionAnswerText(answer.answers[questionId]).trim(),
+      attachments: answer.attachmentsByQuestionId[questionId] ?? [],
+    }))
+    .filter(
+      (item) =>
+        item.questionText.length > 0 || item.answerText.length > 0 || item.attachments.length > 0,
+    );
+}
+
+export function formatQuestionAnswerCopyText(answer: UserInputAttachmentAnswerPayload): string {
+  const items = getQuestionAnswerItems(answer);
+  if (items.length === 1) {
+    const item = items[0]!;
+    return item.answerText || item.attachments.map((a) => a.name).join(", ") || item.questionText;
+  }
+  return items
+    .map((item) => {
+      const answerPart = item.answerText || item.attachments.map((a) => a.name).join(", ");
+      if (item.questionText && answerPart) return `${item.questionText}\n${answerPart}`;
+      return answerPart || item.questionText;
+    })
+    .filter(Boolean)
+    .join("\n\n");
 }

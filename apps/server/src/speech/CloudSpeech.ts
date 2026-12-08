@@ -35,6 +35,11 @@ const endpoints = {
     url: "https://generativelanguage.googleapis.com/v1beta/interactions",
     model: "gemini-3.5-transcribe",
   },
+  mimo: {
+    url: "https://api.xiaomimimo.com/v1/chat/completions",
+    tokenPlanUrl: "https://token-plan-cn.xiaomimimo.com/v1/chat/completions",
+    model: "mimo-v2.5-asr",
+  },
 };
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
@@ -56,6 +61,25 @@ const GoogleInteractionResponse = Schema.Struct({
       Schema.Struct({
         type: Schema.optionalKey(Schema.String),
         content: Schema.optionalKey(Schema.Array(GoogleTextPart)),
+      }),
+    ),
+  ),
+});
+const MimoMessageContentPart = Schema.Struct({
+  type: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(Schema.String),
+});
+const MimoChatCompletionResponse = Schema.Struct({
+  choices: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        message: Schema.optionalKey(
+          Schema.Struct({
+            content: Schema.optionalKey(
+              Schema.NullOr(Schema.Union([Schema.String, Schema.Array(MimoMessageContentPart)])),
+            ),
+          }),
+        ),
       }),
     ),
   ),
@@ -119,6 +143,34 @@ function extractGoogleTranscript(
   }
   if (response.outputs !== undefined) {
     return response.outputs
+      .filter(
+        (part) =>
+          (part.type === undefined || part.type === "text") && typeof part.text === "string",
+      )
+      .map((part) => part.text!)
+      .join("");
+  }
+  return undefined;
+}
+
+function mimoEndpointUrl(apiKey: string): string {
+  // Token Plan keys use `tp-` (personal) or `ttp-` (team); standard pay-as-you-go keys use `sk-`.
+  return /^(?:tp|ttp)-/i.test(apiKey) ? endpoints.mimo.tokenPlanUrl : endpoints.mimo.url;
+}
+
+function mimoLanguage(language: string): "auto" | "zh" | "en" {
+  if (language === "zh" || language.startsWith("zh-")) return "zh";
+  if (language === "en" || language.startsWith("en-")) return "en";
+  return "auto";
+}
+
+function extractMimoTranscript(
+  response: typeof MimoChatCompletionResponse.Type,
+): string | undefined {
+  const content = response.choices?.[0]?.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
       .filter(
         (part) =>
           (part.type === undefined || part.type === "text") && typeof part.text === "string",
@@ -214,6 +266,29 @@ function googleBody(audio: ArrayBuffer, language: string, options: SpeechTranscr
   });
 }
 
+function mimoBody(audio: ArrayBuffer, language: string) {
+  return HttpClientRequest.bodyJsonUnsafe({
+    model: endpoints.mimo.model,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "input_audio",
+            input_audio: {
+              data: `data:audio/wav;base64,${Buffer.from(audio).toString("base64")}`,
+              format: "wav",
+            },
+          },
+        ],
+      },
+    ],
+    asr_options: {
+      language: mimoLanguage(language),
+    },
+  });
+}
+
 export class CloudSpeech extends Context.Service<
   CloudSpeech,
   {
@@ -243,11 +318,12 @@ export const layer = Layer.effect(
       Effect.map((value) => value.cloudSpeechCredentials),
     );
     const configured = credentials.pipe(
-      Effect.map(({ openai, xai, openrouter, google }) => ({
+      Effect.map(({ openai, xai, openrouter, google, mimo }) => ({
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         google: Boolean(google),
+        mimo: Boolean(mimo),
       })),
     );
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
@@ -322,7 +398,8 @@ export const layer = Layer.effect(
         );
         if (!isApiKey(key)) return yield* unreadable();
         const audio = wave(samples);
-        const request = HttpClientRequest.post(endpoints[provider].url).pipe(
+        const url = provider === "mimo" ? mimoEndpointUrl(key) : endpoints[provider].url;
+        const request = HttpClientRequest.post(url).pipe(
           provider === "google"
             ? HttpClientRequest.setHeader("x-goog-api-key", key)
             : HttpClientRequest.bearerToken(Redacted.make(key)),
@@ -330,7 +407,9 @@ export const layer = Layer.effect(
             ? openRouterBody(model!, audio, language)
             : provider === "google"
               ? googleBody(audio, language, options)
-              : audioBody(provider, audio, language, options),
+              : provider === "mimo"
+                ? mimoBody(audio, language)
+                : audioBody(provider, audio, language, options),
         );
         const unavailable = () => new CloudSpeechError({ provider, reason: "unavailable" });
         // A catalog fetch or vault lookup may have outlived the credential it started with.
@@ -355,7 +434,7 @@ export const layer = Layer.effect(
                 ? "rate-limit"
                 : googleRejectedKey || [401, 402, 403].includes(response.status)
                   ? "rejected-key"
-                  : response.status === 404 && provider === "openrouter"
+                  : response.status === 404 && (provider === "openrouter" || provider === "mimo")
                     ? "model-unavailable"
                     : "unavailable",
           });
@@ -371,9 +450,19 @@ export const layer = Layer.effect(
                     : Effect.succeed(extracted);
                 }),
               )
-            : (yield* HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
-                response,
-              ).pipe(Effect.mapError(unavailable))).text;
+            : provider === "mimo"
+              ? yield* HttpClientResponse.schemaBodyJson(MimoChatCompletionResponse)(response).pipe(
+                  Effect.mapError(unavailable),
+                  Effect.flatMap((parsed) => {
+                    const extracted = extractMimoTranscript(parsed);
+                    return extracted === undefined
+                      ? Effect.fail(unavailable())
+                      : Effect.succeed(extracted);
+                  }),
+                )
+              : (yield* HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
+                  response,
+                ).pipe(Effect.mapError(unavailable))).text;
         const corrected = applySpeechAliases(text, options.speechCustomWords);
         return (
           options.speechRemoveFillerWords

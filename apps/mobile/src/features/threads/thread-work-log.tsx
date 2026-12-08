@@ -12,6 +12,7 @@ import { QuestionAnswerHistory } from "./QuestionAnswerHistory";
 import { McpSignInSheet, type McpSignInTarget } from "./McpSignInSheet";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import {
+  formatQuestionAnswerCopyText,
   getQuestionAnswerPreview,
   hasQuestionAnswer,
 } from "@t3tools/client-runtime/work-log/user-input";
@@ -996,6 +997,34 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           ) : null}
         </View>
       </WorkLogPressable>
+    );
+  }
+  if (row.workEntry.questionAnswer && hasQuestionAnswer(row.workEntry.questionAnswer)) {
+    const questionAnswer = row.workEntry.questionAnswer;
+    const copyText = formatQuestionAnswerCopyText(questionAnswer) || row.getCopyText();
+    return (
+      <Animated.View
+        layout={WORK_LOG_LAYOUT_TRANSITION}
+        className="items-end py-1.5"
+        {...(isFreshRow(row.createdAt) ? { entering: FadeIn.duration(200) } : {})}
+      >
+        <Pressable
+          accessibilityHint={gt("Long press to copy.")}
+          onLongPress={() => props.onCopyRow(row.id, copyText)}
+          className="max-w-[85%] self-end rounded-[20px] bg-user-bubble px-3.5 py-2.5"
+        >
+          <QuestionAnswerHistory
+            environmentId={props.environmentId}
+            answer={questionAnswer}
+            variant="bubble"
+          />
+        </Pressable>
+        {props.copied ? (
+          <Text className="mt-1 pr-1 font-t3-medium text-3xs text-adaptive-emerald-600-400">
+            <T>Copied</T>
+          </Text>
+        ) : null}
+      </Animated.View>
     );
   }
   const notifiedSubagentThreadId =

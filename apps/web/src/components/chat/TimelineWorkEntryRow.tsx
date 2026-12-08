@@ -1,8 +1,8 @@
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
-  getQuestionAnswerPreview,
-  getQuestionAnswerText,
+  formatQuestionAnswerCopyText,
+  getQuestionAnswerItems,
   getQuestionTextPreview,
   hasQuestionAnswer,
 } from "@t3tools/client-runtime/work-log/user-input";
@@ -62,7 +62,13 @@ import {
   type TimelineRow,
   type TimelineWorkEntry,
 } from "./timelineRowContext";
-import { MESSAGE_HEADING_LEVEL, TimelineRowTimestamp } from "./TimelineRowParts";
+import {
+  MESSAGE_HEADING_LEVEL,
+  MessageAuthorHeading,
+  TimelineRowTimestamp,
+} from "./TimelineRowParts";
+import { MessageCopyButton } from "./MessageCopyButton";
+import { markdownProseDirection } from "~/textDirection";
 import {
   failedToolIconClassName,
   toolIconAcceptsTint,
@@ -402,6 +408,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       </WorkLogRow>
     );
   }
+  if (workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)) {
+    return <QuestionAnswerBubbleRow workEntry={workEntry} answer={workEntry.questionAnswer} />;
+  }
   const iconConfig = workToneIcon(workEntry.tone);
   const showWarningIndicator = workEntry.sourceActivityKind === "runtime.warning";
   const showFailedIndicator =
@@ -426,10 +435,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         ? gt("Thinking")
         : gt("Thought")
       : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m));
-  const answerPreview =
-    workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
-      ? getQuestionAnswerPreview(workEntry.questionAnswer)
-      : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
   const mcpSignIn =
@@ -528,9 +533,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         ? "text-secondary-label"
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, workEntry, threadTarget, m);
-  const accessiblePreview = [threadLabel?.text ?? previewText, answerPreview]
-    .filter(Boolean)
-    .join(": ");
+  const accessiblePreview = threadLabel?.text ?? previewText;
   const accessibleDisplayText = showFailedIndicator
     ? gt("{label}, tool call failed", { label: accessiblePreview })
     : accessiblePreview;
@@ -575,11 +578,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           <p className="flex min-w-0 w-full items-baseline gap-1.5 text-sm leading-relaxed">
             <span
               ref={labelRef}
-              className={cn(
-                answerPreview || mcpSignIn ? "min-w-0" : "min-w-0 flex-1",
-                "truncate",
-                headingClass,
-              )}
+              className={cn(mcpSignIn ? "min-w-0" : "min-w-0 flex-1", "truncate", headingClass)}
             >
               {isReasoning && !expanded ? (
                 <ChatMarkdown
@@ -606,20 +605,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 previewText
               )}
             </span>
-            {answerPreview ? (
-              <span
-                className={cn(
-                  "min-w-0 truncate",
-                  !expanded &&
-                    workEntry.questionAnswer &&
-                    hasQuestionAnswer(workEntry.questionAnswer)
-                    ? "text-foreground"
-                    : "text-muted-foreground",
-                )}
-              >
-                {answerPreview}
-              </span>
-            ) : null}
             {mcpSignIn}
           </p>
         </div>
@@ -740,13 +725,111 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   );
 }
 
+function QuestionAnswerBubbleRow({
+  workEntry,
+  answer,
+}: {
+  workEntry: TimelineWorkEntry;
+  answer: import("@t3tools/contracts").UserInputAttachmentAnswerPayload;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const items = getQuestionAnswerItems(answer);
+  const attachments = items.flatMap((item) => item.attachments);
+  const resources = attachments.map((attachment) => ({
+    _tag: "attachment" as const,
+    attachmentId: attachment.id,
+  }));
+  const urls = useAssetUrls(ctx.activeThreadEnvironmentId, resources);
+  const copyText = formatQuestionAnswerCopyText(answer);
+  const primaryText = items.map((item) => item.answerText || item.questionText).join("\n");
+
+  return (
+    <div
+      data-work-entry-id={workEntry.id}
+      data-v2-item-type={workEntry.projectedItem?.item.type}
+      data-v2-item-visibility={workEntry.projectedItem?.visibility}
+      className="group @container flex flex-col items-end gap-1 py-1.5"
+    >
+      <div
+        className="relative min-w-0 max-w-[80%] rounded-2xl bg-message p-3 text-message-foreground select-text"
+        data-user-message-bubble=""
+        data-question-answer-bubble=""
+      >
+        <MessageAuthorHeading>
+          {gt("You", { $context: "author of the user's own message" })}
+        </MessageAuthorHeading>
+        <div
+          dir={markdownProseDirection(primaryText)}
+          className={cn(
+            "min-w-0",
+            items.length > 1 &&
+              "divide-y divide-message-foreground/10 [&>*:not(:first-child)]:pt-2.5 [&>*:not(:last-child)]:pb-2.5",
+          )}
+          data-thread-find-text="true"
+        >
+          {items.map((item) => (
+            <div key={item.questionId} className="space-y-1">
+              {item.questionText ? (
+                <p className="whitespace-pre-wrap break-words text-xs leading-snug text-message-foreground/60">
+                  {item.questionText}
+                </p>
+              ) : null}
+              {item.answerText ? (
+                <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-message-foreground">
+                  {item.answerText}
+                </p>
+              ) : null}
+              {item.attachments.length > 0 ? (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {item.attachments.map((attachment) => {
+                    const url = urls[attachments.indexOf(attachment)];
+                    return (
+                      <a
+                        key={attachment.id}
+                        href={url ?? undefined}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sm text-message-foreground underline underline-offset-2"
+                      >
+                        {attachment.type === "image" && url ? (
+                          <img
+                            src={url}
+                            alt={attachment.name}
+                            className="h-20 max-w-32 rounded-lg object-contain"
+                          />
+                        ) : (
+                          attachment.name
+                        )}
+                      </a>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="flex w-full max-w-[80%] items-center justify-end gap-x-2 pe-1 text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100">
+        <TimelineRowTimestamp
+          createdAt={workEntry.createdAt}
+          timestampFormat={ctx.timestampFormat}
+          alwaysVisible
+        />
+        {copyText ? <MessageCopyButton text={copyText} variant="ghost" /> : null}
+      </div>
+    </div>
+  );
+}
+
 function QuestionAnswerHistory({
   answer,
 }: {
   answer: import("@t3tools/contracts").UserInputAttachmentAnswerPayload;
 }) {
   const { activeThreadEnvironmentId } = use(TimelineRowCtx);
-  const attachments = Object.values(answer.attachmentsByQuestionId).flat();
+  const items = getQuestionAnswerItems(answer);
+  const attachments = items.flatMap((item) => item.attachments);
   const resources = attachments.map((attachment) => ({
     _tag: "attachment" as const,
     attachmentId: attachment.id,
@@ -754,48 +837,42 @@ function QuestionAnswerHistory({
   const urls = useAssetUrls(activeThreadEnvironmentId, resources);
   return (
     <div className="ms-7 mt-2 space-y-2" onClick={stopRowToggle}>
-      {[
-        ...new Set([
-          ...Object.keys(answer.questionTextById ?? {}),
-          ...Object.keys(answer.answers),
-          ...Object.keys(answer.attachmentsByQuestionId),
-        ]),
-      ].map((questionId) => (
-        <div key={questionId} className="space-y-1">
-          {answer.questionTextById?.[questionId] ? (
-            <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-              {answer.questionTextById[questionId]}
-            </p>
+      {items.map((item) => (
+        <div key={item.questionId} className="space-y-1">
+          {item.questionText ? (
+            <p className="whitespace-pre-wrap text-sm text-muted-foreground">{item.questionText}</p>
           ) : null}
-          {getQuestionAnswerText(answer.answers[questionId]) ? (
+          {item.answerText ? (
             <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">
-              {getQuestionAnswerText(answer.answers[questionId])}
+              {item.answerText}
             </p>
           ) : null}
-          <div className="flex flex-wrap gap-2">
-            {(answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => {
-              const url = urls[attachments.indexOf(attachment)];
-              return (
-                <a
-                  key={attachment.id}
-                  href={url ?? undefined}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-sm underline"
-                >
-                  {attachment.type === "image" && url ? (
-                    <img
-                      src={url}
-                      alt={attachment.name}
-                      className="h-20 max-w-32 rounded object-contain"
-                    />
-                  ) : (
-                    attachment.name
-                  )}
-                </a>
-              );
-            })}
-          </div>
+          {item.attachments.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {item.attachments.map((attachment) => {
+                const url = urls[attachments.indexOf(attachment)];
+                return (
+                  <a
+                    key={attachment.id}
+                    href={url ?? undefined}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sm underline"
+                  >
+                    {attachment.type === "image" && url ? (
+                      <img
+                        src={url}
+                        alt={attachment.name}
+                        className="h-20 max-w-32 rounded object-contain"
+                      />
+                    ) : (
+                      attachment.name
+                    )}
+                  </a>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       ))}
     </div>
