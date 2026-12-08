@@ -408,7 +408,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("cloud"),
     environmentId: EnvironmentId,
-    provider: Schema.Literals(["openai", "xai", "google", "mimo"]),
+    provider: Schema.Literals(["openai", "xai", "google", "mimo", "qianwen"]),
   }),
   Schema.Struct({
     kind: Schema.Literal("cloud"),
@@ -1388,6 +1388,7 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
   google: CloudSpeechCredential,
   mimo: CloudSpeechCredential,
+  qianwen: CloudSpeechCredential,
 });
 
 export const ServerSettings = Schema.Struct({
@@ -1430,7 +1431,7 @@ export const ServerSettings = Schema.Struct({
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
     Schema.withDecodingDefault(
-      Effect.succeed({ openai: "", xai: "", openrouter: "", google: "", mimo: "" }),
+      Effect.succeed({ openai: "", xai: "", openrouter: "", google: "", mimo: "", qianwen: "" }),
     ),
   ),
   speechModelId: Schema.String.pipe(
@@ -1921,6 +1922,7 @@ export const ServerSettingsPatch = Schema.Struct({
       openrouter: Schema.optionalKey(SettingsSecretValue),
       google: Schema.optionalKey(SettingsSecretValue),
       mimo: Schema.optionalKey(SettingsSecretValue),
+      qianwen: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),

@@ -14,6 +14,7 @@ export const CloudSpeechProvider = Schema.Literals([
   "openrouter",
   "google",
   "mimo",
+  "qianwen",
 ]);
 export type CloudSpeechProvider = typeof CloudSpeechProvider.Type;
 export const CLOUD_SPEECH_LABELS = {
@@ -22,6 +23,7 @@ export const CLOUD_SPEECH_LABELS = {
   openrouter: "OpenRouter",
   google: "Google AI Studio",
   mimo: "Xiaomi MiMo (mimo-v2.5-asr)",
+  qianwen: "Qianwen (qwen-audio-3.0-asr-flash)",
 } as const;
 export const CLOUD_SPEECH_PROVIDER_NAMES = {
   openai: "OpenAI",
@@ -29,14 +31,16 @@ export const CLOUD_SPEECH_PROVIDER_NAMES = {
   openrouter: "OpenRouter",
   google: "Google AI Studio",
   mimo: "Xiaomi MiMo",
+  qianwen: "Qianwen",
 } as const;
-/** Servers that predate OpenRouter, Google, or MiMo report only earlier providers. */
+/** Servers that predate newer cloud providers report only earlier providers. */
 export const CloudSpeechKeys = Schema.Struct({
   openai: Schema.Boolean,
   xai: Schema.Boolean,
   openrouter: Schema.optionalKey(Schema.Boolean),
   google: Schema.optionalKey(Schema.Boolean),
   mimo: Schema.optionalKey(Schema.Boolean),
+  qianwen: Schema.optionalKey(Schema.Boolean),
 });
 export type CloudSpeechKeys = typeof CloudSpeechKeys.Type;
 

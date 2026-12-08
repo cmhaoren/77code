@@ -40,6 +40,12 @@ const endpoints = {
     tokenPlanUrl: "https://token-plan-cn.xiaomimimo.com/v1/chat/completions",
     model: "mimo-v2.5-asr",
   },
+  qianwen: {
+    url: "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation",
+    tokenPlanUrl:
+      "https://token-plan.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation",
+    model: "qwen-audio-3.0-asr-flash",
+  },
 };
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
@@ -82,6 +88,30 @@ const MimoChatCompletionResponse = Schema.Struct({
         ),
       }),
     ),
+  ),
+});
+const QianwenTextContainer = Schema.Struct({
+  text: Schema.optionalKey(Schema.String),
+});
+const QianwenAsrResponse = Schema.Struct({
+  text: Schema.optionalKey(Schema.String),
+  sentence: Schema.optionalKey(QianwenTextContainer),
+  output: Schema.optionalKey(
+    Schema.Struct({
+      text: Schema.optionalKey(Schema.String),
+      sentence: Schema.optionalKey(QianwenTextContainer),
+      choices: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            message: Schema.optionalKey(
+              Schema.Struct({
+                content: Schema.optionalKey(Schema.Array(QianwenTextContainer)),
+              }),
+            ),
+          }),
+        ),
+      ),
+    }),
   ),
 });
 // Maps short ISO codes from `cloudSpeechLanguages` to Gemini 3.5 Transcribe BCP-47 tags.
@@ -177,6 +207,27 @@ function extractMimoTranscript(
       )
       .map((part) => part.text!)
       .join("");
+  }
+  return undefined;
+}
+
+function qianwenEndpointUrl(apiKey: string): string {
+  // Qianwen Token Plan keys use `sk-sp-`; standard pay-as-you-go keys use `maas.qianwenaiapi.com`.
+  return /^sk-sp-/i.test(apiKey) ? endpoints.qianwen.tokenPlanUrl : endpoints.qianwen.url;
+}
+
+function extractQianwenTranscript(response: typeof QianwenAsrResponse.Type): string | undefined {
+  if (typeof response.output?.text === "string") return response.output.text;
+  if (typeof response.text === "string") return response.text;
+  if (typeof response.output?.sentence?.text === "string") return response.output.sentence.text;
+  if (typeof response.sentence?.text === "string") return response.sentence.text;
+  const choiceParts = response.output?.choices?.[0]?.message?.content;
+  if (Array.isArray(choiceParts)) {
+    const joined = choiceParts
+      .filter((part) => typeof part.text === "string")
+      .map((part) => part.text!)
+      .join("");
+    if (joined.length > 0) return joined;
   }
   return undefined;
 }
@@ -289,6 +340,53 @@ function mimoBody(audio: ArrayBuffer, language: string) {
   });
 }
 
+const QIANWEN_HOTWORD_WEIGHT = 5;
+
+function qianwenVocabulary(
+  options: SpeechTranscriptionOptions,
+): Record<string, number> | undefined {
+  const terms = speechRecognitionWords(
+    options.speechHints,
+    options.speechCustomWords.map(({ term }) => term),
+  );
+  const vocabulary: Record<string, number> = {};
+  for (const raw of terms) {
+    const term = raw.trim();
+    if (term.length > 0 && !(term in vocabulary)) {
+      vocabulary[term] = QIANWEN_HOTWORD_WEIGHT;
+    }
+  }
+  return Object.keys(vocabulary).length > 0 ? vocabulary : undefined;
+}
+
+function qianwenBody(audio: ArrayBuffer, language: string, options: SpeechTranscriptionOptions) {
+  const vocabulary = qianwenVocabulary(options);
+  return HttpClientRequest.bodyJsonUnsafe({
+    model: endpoints.qianwen.model,
+    input: {
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_audio",
+              input_audio: {
+                data: `data:audio/wav;base64,${Buffer.from(audio).toString("base64")}`,
+              },
+            },
+          ],
+        },
+      ],
+    },
+    parameters: {
+      format: "wav",
+      sample_rate: 16_000,
+      ...(language !== "auto" ? { language_hints: [language] } : {}),
+      ...(vocabulary ? { vocabulary } : {}),
+    },
+  });
+}
+
 export class CloudSpeech extends Context.Service<
   CloudSpeech,
   {
@@ -318,12 +416,13 @@ export const layer = Layer.effect(
       Effect.map((value) => value.cloudSpeechCredentials),
     );
     const configured = credentials.pipe(
-      Effect.map(({ openai, xai, openrouter, google, mimo }) => ({
+      Effect.map(({ openai, xai, openrouter, google, mimo, qianwen }) => ({
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         google: Boolean(google),
         mimo: Boolean(mimo),
+        qianwen: Boolean(qianwen),
       })),
     );
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
@@ -398,7 +497,12 @@ export const layer = Layer.effect(
         );
         if (!isApiKey(key)) return yield* unreadable();
         const audio = wave(samples);
-        const url = provider === "mimo" ? mimoEndpointUrl(key) : endpoints[provider].url;
+        const url =
+          provider === "mimo"
+            ? mimoEndpointUrl(key)
+            : provider === "qianwen"
+              ? qianwenEndpointUrl(key)
+              : endpoints[provider].url;
         const request = HttpClientRequest.post(url).pipe(
           provider === "google"
             ? HttpClientRequest.setHeader("x-goog-api-key", key)
@@ -409,7 +513,9 @@ export const layer = Layer.effect(
               ? googleBody(audio, language, options)
               : provider === "mimo"
                 ? mimoBody(audio, language)
-                : audioBody(provider, audio, language, options),
+                : provider === "qianwen"
+                  ? qianwenBody(audio, language, options)
+                  : audioBody(provider, audio, language, options),
         );
         const unavailable = () => new CloudSpeechError({ provider, reason: "unavailable" });
         // A catalog fetch or vault lookup may have outlived the credential it started with.
@@ -434,7 +540,8 @@ export const layer = Layer.effect(
                 ? "rate-limit"
                 : googleRejectedKey || [401, 402, 403].includes(response.status)
                   ? "rejected-key"
-                  : response.status === 404 && (provider === "openrouter" || provider === "mimo")
+                  : response.status === 404 &&
+                      (provider === "openrouter" || provider === "mimo" || provider === "qianwen")
                     ? "model-unavailable"
                     : "unavailable",
           });
@@ -460,9 +567,19 @@ export const layer = Layer.effect(
                       : Effect.succeed(extracted);
                   }),
                 )
-              : (yield* HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
-                  response,
-                ).pipe(Effect.mapError(unavailable))).text;
+              : provider === "qianwen"
+                ? yield* HttpClientResponse.schemaBodyJson(QianwenAsrResponse)(response).pipe(
+                    Effect.mapError(unavailable),
+                    Effect.flatMap((parsed) => {
+                      const extracted = extractQianwenTranscript(parsed);
+                      return extracted === undefined
+                        ? Effect.fail(unavailable())
+                        : Effect.succeed(extracted);
+                    }),
+                  )
+                : (yield* HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
+                    response,
+                  ).pipe(Effect.mapError(unavailable))).text;
         const corrected = applySpeechAliases(text, options.speechCustomWords);
         return (
           options.speechRemoveFillerWords

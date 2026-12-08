@@ -58,6 +58,7 @@ it.effect.each(["openai", "xai"] as const)("sends only to %s using its own saved
       openrouter: false,
       google: false,
       mimo: false,
+      qianwen: false,
     });
     yield* Effect.flip(transcribe(new Uint8Array(3)));
     expect(upstream).not.toHaveBeenCalled();
@@ -498,5 +499,141 @@ it.effect(
 
       upstream.mockResolvedValueOnce(Response.json({ choices: [] }));
       expect(yield* Effect.flip(run())).toMatchObject({ provider: "mimo", reason: "unavailable" });
+    }),
+);
+
+it.effect(
+  "sends Qianwen audio to multimodal generation API and auto-routes Token Plan vs standard keys",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          text: "你好，这是 千问 语音识别测试。",
+          output: {
+            text: "你好，这是 千问 语音识别测试。",
+            sentence: { text: "你好，这是 千问 语音识别测试。" },
+          },
+        }),
+      );
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+            Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          ),
+        ),
+      );
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      const run = (overrides?: Partial<typeof DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS>) =>
+        service
+          .transcribe("qianwen", pcm, {
+            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            ...overrides,
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "qianwen",
+        reason: "missing-key",
+      });
+
+      // Token Plan key (`sk-sp-`) routes to token-plan.maas.qianwenaiapi.com.
+      yield* service.setKey("qianwen", Redacted.make("sk-sp-qianwen-token-plan"));
+      expect((yield* service.configured).qianwen).toBe(true);
+
+      const text = yield* run({
+        speechLanguage: "zh",
+        speechCustomWords: [{ term: "Qianwen", aliases: ["千问"] }],
+        speechHints: ["Token Plan", "77 Code"],
+        speechRemoveFillerWords: true,
+      });
+      expect(text).toBe("你好，这是 Qianwen 语音识别测试。");
+
+      const [tpUrl, tpInit] = upstream.mock.calls[0]!;
+      expect(String(tpUrl)).toBe(
+        "https://token-plan.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation",
+      );
+      expect(tpInit?.redirect).toBe("error");
+      expect(new Headers(tpInit?.headers).get("authorization")).toBe(
+        "Bearer sk-sp-qianwen-token-plan",
+      );
+      const tpBody = JSON.parse(yield* Effect.promise(() => new Response(tpInit?.body).text())) as {
+        model: string;
+        input: {
+          messages: Array<{
+            role: string;
+            content: Array<{ type: string; input_audio: { data: string } }>;
+          }>;
+        };
+        parameters: {
+          format: string;
+          sample_rate: number;
+          language_hints?: string[];
+          vocabulary?: Record<string, number>;
+        };
+      };
+      expect(tpBody).toMatchObject({
+        model: "qwen-audio-3.0-asr-flash",
+        parameters: {
+          format: "wav",
+          sample_rate: 16_000,
+          language_hints: ["zh"],
+          vocabulary: {
+            "Token Plan": 5,
+            "77 Code": 5,
+            Qianwen: 5,
+          },
+        },
+      });
+      const dataUrl = tpBody.input.messages[0]!.content[0]!.input_audio.data;
+      expect(dataUrl.startsWith("data:audio/wav;base64,")).toBe(true);
+      const wav = Buffer.from(dataUrl.slice("data:audio/wav;base64,".length), "base64");
+      expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+      expect(wav.readInt16LE(46)).toBe(16384);
+
+      // Standard key (`sk-`) routes to maas.qianwenaiapi.com; `auto` omits language_hints.
+      yield* service.setKey("qianwen", Redacted.make("sk-qianwen-standard"));
+      upstream.mockResolvedValueOnce(
+        Response.json({
+          output: {
+            choices: [{ message: { content: [{ text: "Hello from standard" }] } }],
+          },
+        }),
+      );
+      expect(yield* run({ speechLanguage: "auto" })).toBe("Hello from standard");
+      const [stdUrl, stdInit] = upstream.mock.calls[1]!;
+      expect(String(stdUrl)).toBe(
+        "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation",
+      );
+      const stdBody = JSON.parse(
+        yield* Effect.promise(() => new Response(stdInit?.body).text()),
+      ) as typeof tpBody;
+      expect(stdBody.parameters).toEqual({ format: "wav", sample_rate: 16_000 });
+
+      // Error mappings: 401 -> rejected-key, 404 -> model-unavailable, 429 -> rate-limit, empty -> unavailable.
+      upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "qianwen",
+        reason: "rejected-key",
+      });
+
+      upstream.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "qianwen",
+        reason: "model-unavailable",
+      });
+
+      upstream.mockResolvedValueOnce(new Response(null, { status: 429 }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "qianwen",
+        reason: "rate-limit",
+      });
+
+      upstream.mockResolvedValueOnce(Response.json({ unexpected: true }));
+      expect(yield* Effect.flip(run())).toMatchObject({
+        provider: "qianwen",
+        reason: "unavailable",
+      });
     }),
 );

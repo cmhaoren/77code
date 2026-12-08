@@ -230,7 +230,7 @@ export function CloudVoiceConfiguration({
       ? { kind: "cloud", provider: "openrouter", environmentId: id, model }
       : {
           kind: "cloud",
-          provider: provider as "openai" | "xai" | "google" | "mimo",
+          provider: provider as "openai" | "xai" | "google" | "mimo" | "qianwen",
           environmentId: id,
         };
   const enable = () => chooseAudioDestination(destination());
@@ -303,7 +303,13 @@ export function CloudVoiceConfiguration({
               name="key"
               aria-label={gt("{company} API key", { company })}
               autoFocus={!routed}
-              placeholder={provider === "mimo" ? "sk-… / tp-… / ttp-…" : gt("Enter API key")}
+              placeholder={
+                provider === "mimo"
+                  ? "sk-… / tp-… / ttp-…"
+                  : provider === "qianwen"
+                    ? "sk-sp-… / sk-…"
+                    : gt("Enter API key")
+              }
               value={draft}
               configured={saved === true}
               disabled={busy}
@@ -371,7 +377,10 @@ export function CloudVoiceConfiguration({
               <Button size="sm" variant="outline" onClick={refresh}>
                 <T>Retry loading API key</T>
               </Button>
-            ) : (routed || provider === "google" || provider === "mimo") &&
+            ) : (routed ||
+                provider === "google" ||
+                provider === "mimo" ||
+                provider === "qianwen") &&
               AsyncResult.isSuccess(presence) &&
               presence.value &&
               saved === undefined ? (

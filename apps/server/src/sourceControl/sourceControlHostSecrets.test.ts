@@ -182,6 +182,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
           openrouter: "",
           google: "",
           mimo: "",
+          qianwen: "",
         },
         usageLimitSources,
         textGenerators: {},

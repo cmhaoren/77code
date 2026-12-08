@@ -155,7 +155,8 @@ const DEVICE = "device";
 function CloudSpeechLogo({ provider }: { provider: CloudSpeechProvider }) {
   if (provider === "openrouter")
     return <ProviderPackageIcon icon={openRouterIcon} aria-hidden className="size-4 shrink-0" />;
-  if (provider === "mimo") return <AudioLinesIcon aria-hidden className="size-4 shrink-0" />;
+  if (provider === "mimo" || provider === "qianwen")
+    return <AudioLinesIcon aria-hidden className="size-4 shrink-0" />;
   return (
     <ProviderInstanceIcon
       driverKind={ProviderDriverKind.make(

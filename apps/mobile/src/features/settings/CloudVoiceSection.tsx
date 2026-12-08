@@ -301,7 +301,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
                 key={provider}
                 label={label}
                 leading={
-                  provider === "mimo" ? (
+                  provider === "mimo" || provider === "qianwen" ? (
                     <SymbolView name="mic" size={18} tintColorClassName="accent-foreground" />
                   ) : (
                     <ProviderIcon
@@ -483,7 +483,9 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
                     ? gt("Saved key · enter a new one to replace")
                     : provider === "mimo"
                       ? "sk-… / tp-… / ttp-…"
-                      : gt("API key"))
+                      : provider === "qianwen"
+                        ? "sk-sp-… / sk-…"
+                        : gt("API key"))
                 }
                 secureTextEntry={sourceId === null}
                 autoCapitalize="none"
