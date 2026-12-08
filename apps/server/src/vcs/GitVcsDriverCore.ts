@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Saving an index refresh needs bigint stat, copy, lock and rename operations the FileSystem service lacks.
+import * as NodeFS from "node:fs";
+
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -936,6 +939,51 @@ export function parseGitCheckoutProgressLine(
 
 const OUTPUT_LINE_SEPARATOR = /\r\n|\r|\n/;
 
+const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const lenientUtf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const gb18030Decoder = new TextDecoder("gb18030", { ignoreBOM: true });
+
+// A byte cap can cut the last UTF-8 character; that tail is not evidence of another encoding.
+const decodeStrictUtf8 = (bytes: Uint8Array, truncated: boolean): string => {
+  if (!truncated) return strictUtf8Decoder.decode(bytes);
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const text = decoder.decode(bytes, { stream: true });
+  try {
+    return text + decoder.decode();
+  } catch {
+    return `${text}\uFFFD`;
+  }
+};
+
+const decodeUtf8OrGb18030 = (bytes: Uint8Array, truncated: boolean): string => {
+  try {
+    return decodeStrictUtf8(bytes, truncated);
+  } catch {
+    const fallback = gb18030Decoder.decode(bytes);
+    return fallback.includes("\uFFFD") ? lenientUtf8Decoder.decode(bytes) : fallback;
+  }
+};
+
+// Git emits file bytes as stored; without a working-tree-encoding attribute, GBK/GB18030
+// sources are not UTF-8. Decode per LF line or NUL record (`-z` output) so one such file or
+// path does not garble UTF-8 neighbours.
+const decodeGitText = (bytes: Uint8Array, truncated = false): string => {
+  try {
+    return decodeStrictUtf8(bytes, truncated);
+  } catch {
+    let text = "";
+    let start = 0;
+    while (start < bytes.length) {
+      let end = start;
+      while (end < bytes.length && bytes[end] !== 0x0a && bytes[end] !== 0x00) end += 1;
+      end = Math.min(end + 1, bytes.length);
+      text += decodeUtf8OrGb18030(bytes.subarray(start, end), truncated && end === bytes.length);
+      start = end;
+    }
+    return text;
+  }
+};
+
 const collectOutput = Effect.fnUntraced(function* (
   input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
   stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
@@ -944,10 +992,10 @@ const collectOutput = Effect.fnUntraced(function* (
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
   keepLineCallbacksAfterTruncation = false,
 ): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const lineDecoder = keepLineCallbacksAfterTruncation && onLine ? new TextDecoder() : null;
+  const lineStreamDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const chunks: Array<Uint8Array> = [];
   let bytes = 0;
-  let text = "";
   let lineBuffer = "";
   let truncated = false;
   // Bound newline-free output; oversized lines are not useful to callbacks.
@@ -999,10 +1047,11 @@ const collectOutput = Effect.fnUntraced(function* (
     bytes += chunkToDecode.byteLength;
     truncated = appendTruncationMarker && nextBytes > maxOutputBytes;
 
-    const decoded = decoder.decode(chunkToDecode, { stream: !truncated });
-    text += decoded;
+    chunks.push(chunkToDecode);
     if (onLine) {
-      lineBuffer += lineDecoder ? lineDecoder.decode(chunk, { stream: true }) : decoded;
+      lineBuffer += lineDecoder
+        ? lineDecoder.decode(chunk, { stream: true })
+        : lineStreamDecoder.decode(chunkToDecode, { stream: !truncated });
       yield* emitCompleteLines(false);
     }
   });
@@ -1018,15 +1067,13 @@ const collectOutput = Effect.fnUntraced(function* (
     }),
   );
 
-  const remainder = truncated ? "" : decoder.decode();
-  text += remainder;
   if (onLine) {
-    lineBuffer += remainder;
+    if (!truncated && !lineDecoder) lineBuffer += lineStreamDecoder.decode();
     if (lineDecoder) lineBuffer += lineDecoder.decode();
     yield* emitCompleteLines(true);
   }
   return {
-    text,
+    text: decodeGitText(Buffer.concat(chunks), truncated),
     truncated,
   };
 });
@@ -2753,6 +2800,96 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  // Refresh a private copy so status reads can save stale stat data without holding index.lock
+  // while Git re-hashes files. Hard links and byte-identical swaps can both wake the index watcher.
+  let indexRefreshCopies = 0;
+  const saveIndexRefresh = (cwd: string, indexPath: string) => {
+    const stamp = (file: string) => {
+      const { dev, ino, size, mtimeNs, ctimeNs } = NodeFS.statSync(file, { bigint: true });
+      return { size, mtimeNs, key: `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}` };
+    };
+    const saveFailed = (cause: unknown) =>
+      new GitCommandError({
+        operation: "GitVcsDriver.statusDetails.saveIndexRefresh",
+        command: "swap refreshed index",
+        cwd,
+        detail: "Failed to save the refreshed index.",
+        cause,
+      });
+    return Effect.acquireUseRelease(
+      Effect.tryPromise({
+        try: async () => {
+          const original = stamp(indexPath);
+          const copyPath = `${indexPath}.t3-refresh-${process.pid}-${++indexRefreshCopies}`;
+          await NodeFS.promises.copyFile(indexPath, copyPath, NodeFS.constants.COPYFILE_EXCL);
+          return { copyPath, original };
+        },
+        catch: saveFailed,
+      }),
+      ({ copyPath, original }) =>
+        Effect.gen(function* () {
+          const copied = yield* Effect.try({
+            try: () => {
+              // A newer timestamp can make Git trust racily clean entries. Round down again
+              // to whole seconds if the filesystem rounds the subsecond timestamp up.
+              const mtime = Number(original.mtimeNs / 1000n) / 1e6;
+              NodeFS.utimesSync(copyPath, mtime, mtime);
+              const copied = stamp(copyPath);
+              if (copied.mtimeNs <= original.mtimeNs) return copied;
+              const seconds = Math.floor(mtime);
+              NodeFS.utimesSync(copyPath, seconds, seconds);
+              return stamp(copyPath);
+            },
+            catch: saveFailed,
+          });
+          if (copied.mtimeNs > original.mtimeNs) return;
+          yield* executeGit(
+            "GitVcsDriver.statusDetails.refreshIndex",
+            cwd,
+            [
+              // fsmonitor stays off as in every workspace read; keep leaves the untracked cache alone.
+              "-c",
+              "core.fsmonitor=false",
+              "-c",
+              "core.untrackedCache=keep",
+              // The real index keeps its shared index until the swap, which may not happen.
+              "-c",
+              "splitIndex.sharedIndexExpire=never",
+              "update-index",
+              "-q",
+              "--ignore-submodules",
+              "--refresh",
+            ],
+            // Without optional locks Git would not write the refreshed copy.
+            { allowNonZeroExit: true, env: { GIT_INDEX_FILE: copyPath, GIT_OPTIONAL_LOCKS: "1" } },
+          );
+          const refreshed = yield* Effect.try({ try: () => stamp(copyPath), catch: saveFailed });
+          // A size change can mean Git dropped an extension.
+          if (refreshed.key === copied.key || refreshed.size !== original.size) return;
+          const [refreshedBytes, currentBytes] = yield* Effect.all(
+            [fileSystem.readFile(copyPath), fileSystem.readFile(indexPath)],
+            { concurrency: 2 },
+          );
+          if (Buffer.from(refreshedBytes).equals(currentBytes)) return;
+          yield* Effect.try({
+            try: () => {
+              const lockPath = `${indexPath}.lock`;
+              const lock = NodeFS.openSync(lockPath, "wx");
+              try {
+                NodeFS.closeSync(lock);
+                // Rename the file Git wrote to keep its timestamp and avoid a shared inode.
+                if (stamp(indexPath).key === original.key) NodeFS.renameSync(copyPath, indexPath);
+              } finally {
+                NodeFS.rmSync(lockPath, { force: true });
+              }
+            },
+            catch: saveFailed,
+          });
+        }),
+      ({ copyPath }) => fileSystem.remove(copyPath, { force: true }).pipe(Effect.ignore),
+    ).pipe(Effect.ignore({ log: "Debug" }));
+  };
+
   const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (
     cwd: string,
     options?: GitVcsDriver.GitLocalStatusOptions,
@@ -2906,6 +3043,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
           ),
         ),
+        indexPath ? saveIndexRefresh(cwd, path.resolve(cwd, indexPath)) : Effect.void,
       ],
       { concurrency: "unbounded" },
     );
@@ -5153,7 +5291,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (bytes.includes(0)) {
       return yield* fileError("fs.readFile", `Cannot expand binary file '${input.newPath}'.`);
     }
-    const contents = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    const contents = decodeGitText(bytes);
     if (!contents.includes("$Id:")) return contents;
     const collapsed = contents.replace(GIT_IDENT_KEYWORD, () => "$Id$");
     if (collapsed === contents) return contents;

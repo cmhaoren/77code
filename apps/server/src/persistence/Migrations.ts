@@ -115,6 +115,8 @@ import Migration0104 from "./Migrations/104_ProjectionProjectsTrackedFolders.ts"
 import Migration0105 from "./Migrations/105_TaskFolders.ts";
 import Migration0106 from "./Migrations/106_Memos.ts";
 import Migration0107 from "./Migrations/107_MemoAttachments.ts";
+import Migration0108 from "./Migrations/108_DropCommandReceiptSequenceIndex.ts";
+import Migration0109 from "./Migrations/109_CleanMessageSearchIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -225,6 +227,8 @@ const migrationEntries = [
   [105, "TaskFolders", Migration0105],
   [106, "Memos", Migration0106],
   [107, "MemoAttachments", Migration0107],
+  [108, "DropCommandReceiptSequenceIndex", Migration0108],
+  [109, "CleanMessageSearchIndex", Migration0109],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

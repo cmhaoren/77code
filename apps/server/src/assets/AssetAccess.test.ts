@@ -2,6 +2,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeFSP from "node:fs/promises";
 import {
   AssetAccessError,
@@ -14,6 +15,8 @@ import {
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,7 +25,13 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effect/http";
+import {
+  HttpClient,
+  HttpClientRequest,
+  HttpClientResponse,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
@@ -34,7 +43,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { assetFileResponse } from "../http.ts";
+import { assetFileResponse, layerAssetRoute } from "../http.ts";
 import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -1914,5 +1923,146 @@ describe("AssetAccess", () => {
         expect(encoded).not.toContain(url);
       }
     }).pipe(Effect.provide(layerTest)),
+  );
+});
+
+describe("asset route conditional requests", () => {
+  it.effect("serves byte-backed assets with weak ETag, HEAD metadata, and 304 Not Modified", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const services = yield* Layer.build(
+          HttpRouter.serve(layerAssetRoute, { disableListenLog: true, disableLogger: true }).pipe(
+            Layer.provideMerge(layerTest),
+            Layer.provideMerge(
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+            ),
+            Layer.provideMerge(Layer.succeed(Clock.Clock, clock)),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+            Layer.provideMerge(Layer.succeed(BuiltInDrivers.SourceControlDrivers, [])),
+          ),
+        );
+        const client = Context.get(services, HttpClient.HttpClient);
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "tool-output-image",
+            threadId: screenshotItem.threadId,
+            itemId: screenshotItem.id,
+            index: 0,
+          },
+        }).pipe(Effect.provide(services));
+
+        const initial = yield* client.execute(HttpClientRequest.get(issued.relativeUrl));
+        expect(initial.status).toBe(200);
+        expect(initial.headers["content-type"]).toBe("image/png");
+        const etag = initial.headers["etag"];
+        expect(etag).toMatch(/^W\/"b-[0-9a-f]{32}"$/);
+        expect(new Uint8Array(yield* initial.arrayBuffer)).toEqual(screenshotPng);
+
+        const head = yield* client.execute(HttpClientRequest.make("HEAD")(issued.relativeUrl));
+        expect(head.status).toBe(200);
+        expect(head.headers["etag"]).toBe(etag);
+        expect(head.headers["content-length"]).toBe(String(screenshotPng.byteLength));
+        expect(yield* head.text).toBe("");
+
+        const unchanged = yield* client.execute(
+          HttpClientRequest.make("GET")(issued.relativeUrl, {
+            headers: { "if-none-match": etag! },
+          }),
+        );
+        expect(unchanged.status).toBe(304);
+        expect(unchanged.headers["etag"]).toBe(etag);
+        expect(unchanged.headers["vary"]).toBe("Accept-Encoding");
+        expect(yield* unchanged.text).toBe("");
+      }),
+    ),
+  );
+
+  it.effect(
+    "revalidates file-preview CSS dependencies by content hash through the signed asset route",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const clock = yield* Clock.Clock;
+          const services = yield* Layer.build(
+            HttpRouter.serve(layerAssetRoute, {
+              disableListenLog: true,
+              disableLogger: true,
+            }).pipe(
+              Layer.provideMerge(layerTest),
+              Layer.provideMerge(
+                Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+              ),
+              Layer.provideMerge(Layer.succeed(Clock.Clock, clock)),
+              Layer.provideMerge(NodeHttpServer.layerTest),
+              Layer.provideMerge(Layer.succeed(BuiltInDrivers.SourceControlDrivers, [])),
+            ),
+          );
+          const client = Context.get(services, HttpClient.HttpClient);
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const workspaceRoot = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-asset-preview-dep-",
+          });
+          const htmlPath = path.join(workspaceRoot, "report.html");
+          const cssPath = path.join(workspaceRoot, "report.css");
+          const firstModified = DateTime.toDateUtc(DateTime.makeUnsafe("2026-02-01T00:00:00.000Z"));
+          yield* fs.writeFileString(
+            htmlPath,
+            '<!doctype html><link rel="stylesheet" href="report.css"><h1>Report</h1>',
+          );
+          yield* fs.writeFileString(cssPath, "body{color:red}");
+          yield* fs.utimes(cssPath, firstModified, firstModified);
+
+          const issued = yield* issueAssetUrl({
+            resource: {
+              _tag: "workspace-file",
+              threadId: ThreadId.make("thread-preview-dep"),
+              path: "report.html",
+            },
+            workspaceRoot,
+          }).pipe(Effect.provide(services));
+
+          const cssUrl = new URL("report.css", `http://localhost${issued.relativeUrl}`);
+          const cssPathAndQuery = `${cssUrl.pathname}${cssUrl.search}`;
+          const initial = yield* client.execute(HttpClientRequest.get(cssPathAndQuery));
+          expect(initial.status).toBe(200);
+          expect(initial.headers["content-type"]).toBe("text/css");
+          expect(initial.headers["cache-control"]).toBe("private, no-cache");
+          expect(initial.headers["last-modified"]).toBeUndefined();
+          const etagV1 = initial.headers["etag"];
+          expect(etagV1).toMatch(/^W\/"fp-[0-9a-f]{32}"$/);
+          expect(yield* initial.text).toBe("body{color:red}");
+
+          const unchanged = yield* client.execute(
+            HttpClientRequest.get(cssPathAndQuery, {
+              headers: { "if-none-match": etagV1! },
+            }),
+          );
+          expect(unchanged.status).toBe(304);
+          expect(unchanged.headers["etag"]).toBe(etagV1);
+
+          yield* fs.writeFileString(cssPath, "body{color:tan}");
+          yield* fs.utimes(cssPath, firstModified, firstModified);
+
+          const updatedByEtag = yield* client.execute(
+            HttpClientRequest.get(cssPathAndQuery, {
+              headers: { "if-none-match": etagV1! },
+            }),
+          );
+          expect(updatedByEtag.status).toBe(200);
+          expect(updatedByEtag.headers["etag"]).not.toBe(etagV1);
+          expect(updatedByEtag.headers["last-modified"]).toBeUndefined();
+          expect(yield* updatedByEtag.text).toBe("body{color:tan}");
+
+          const updatedByMtime = yield* client.execute(
+            HttpClientRequest.get(cssPathAndQuery, {
+              headers: { "if-modified-since": firstModified.toUTCString() },
+            }),
+          );
+          expect(updatedByMtime.status).toBe(200);
+          expect(yield* updatedByMtime.text).toBe("body{color:tan}");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

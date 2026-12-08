@@ -31,6 +31,7 @@ import type { ServerProvider } from "@t3tools/contracts";
 import {
   buildAntigravityModelsFromSession,
   makeAntigravityProvider,
+  SuppressAntigravityUsageProbe,
 } from "./AntigravityProvider.ts";
 
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
@@ -818,6 +819,9 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         if (harness.provider.snapshot.refreshUsage) {
           yield* harness.provider.snapshot.refreshUsage;
         }
+        yield* harness.provider.snapshot.refresh.pipe(
+          Effect.provideService(SuppressAntigravityUsageProbe, true),
+        );
         expect(yield* Ref.get(reads)).toBe(0);
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
 

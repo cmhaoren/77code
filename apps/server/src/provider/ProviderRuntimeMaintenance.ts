@@ -5,6 +5,7 @@ import {
   type CheckProviderRuntimeUpdatesInput,
   type PruneProviderRuntimeVersionsInput,
   type PruneProviderRuntimeVersionsResult,
+  type ProviderInstallState,
   type ProviderRuntimeEntry,
   type ProviderRuntimeInstalledVersion,
   type ProviderRuntimeInventory,
@@ -24,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as NodeModule from "node:module";
 
 import * as ServerConfig from "../config.ts";
@@ -118,6 +120,9 @@ const pruneFailureReason = (error: unknown): ProviderRuntimePruneSkipReason => {
 
 const sumBytes = (versions: ReadonlyArray<{ readonly sizeBytes: number }>): number =>
   versions.reduce((total, version) => total + version.sizeBytes, 0);
+
+const isInstallRunning = (phase: ProviderInstallState["phase"]): boolean =>
+  phase === "downloading" || phase === "extracting" || phase === "verifying";
 
 const runtimeEntryBase = (input: {
   readonly runtimeId: string;
@@ -887,6 +892,47 @@ export class ProviderRuntimeMaintenance extends Context.Service<
         } satisfies PruneProviderRuntimeVersionsResult;
       });
 
+      const runManagedInstallationUpdate = Effect.fn(
+        "ProviderRuntimeMaintenance.runManagedInstallationUpdate",
+      )(function* (input: {
+        readonly displayName: string;
+        readonly installation: {
+          readonly start: Effect.Effect<ProviderInstallState, { readonly message: string }>;
+          readonly state: Effect.Effect<ProviderInstallState>;
+          readonly changes: Stream.Stream<ProviderInstallState>;
+        };
+      }) {
+        const started = yield* input.installation.start.pipe(
+          Effect.mapError((error) =>
+            maintenanceError(
+              "update",
+              `Could not update ${input.displayName}: ${error.message}`,
+              error,
+            ),
+          ),
+        );
+        const finalState = !isInstallRunning(started.phase)
+          ? started
+          : yield* input.installation.changes.pipe(
+              Stream.filter((next) => !isInstallRunning(next.phase)),
+              Stream.runHead,
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => input.installation.state,
+                  onSome: Effect.succeed,
+                }),
+              ),
+            );
+        if (finalState.phase !== "succeeded") {
+          const fallback =
+            finalState.phase === "cancelled"
+              ? `${input.displayName} update was cancelled.`
+              : `Could not update ${input.displayName}.`;
+          return yield* maintenanceError("update", finalState.message ?? fallback);
+        }
+        return finalState;
+      });
+
       const updateRuntime = Effect.fn("ProviderRuntimeMaintenance.updateRuntime")(function* (
         input: UpdateProviderRuntimeInput,
       ) {
@@ -911,18 +957,25 @@ export class ProviderRuntimeMaintenance extends Context.Service<
               "Antigravity only runs the version it last installed.",
             );
           }
-          const started = yield* antigravityInstallation.start.pipe(
-            Effect.mapError((error) =>
-              maintenanceError("update", `Could not update Antigravity: ${error.message}`, error),
-            ),
+          const beforeInventory = yield* listRuntimes();
+          const previousVersion =
+            beforeInventory.runtimes.find((runtime) => runtime.runtimeId === "antigravity")
+              ?.activeVersion ?? (yield* antigravityInstallation.state).installedVersion;
+          const completed = yield* runManagedInstallationUpdate({
+            displayName: "Antigravity",
+            installation: antigravityInstallation,
+          });
+          const inventory = yield* listRuntimes();
+          const updatedEntry = inventory.runtimes.find(
+            (runtime) => runtime.runtimeId === "antigravity",
           );
           return {
             runtimeId: input.runtimeId,
-            previousVersion: null,
-            activeVersion: started.installedVersion,
+            previousVersion,
+            activeVersion: completed.installedVersion ?? updatedEntry?.activeVersion ?? null,
             prunedVersions: [],
             reclaimedBytes: 0,
-            inventory: yield* listRuntimes(),
+            inventory,
           } satisfies UpdateProviderRuntimeResult;
         }
 
@@ -967,18 +1020,21 @@ export class ProviderRuntimeMaintenance extends Context.Service<
           if (input.action === "switch") {
             return yield* maintenanceError("switch", "Codex version switching is not supported.");
           }
-          const started = yield* codexInstallation.start.pipe(
-            Effect.mapError((error) =>
-              maintenanceError("update", `Could not update Codex: ${error.message}`, error),
-            ),
+          const completed = yield* runManagedInstallationUpdate({
+            displayName: "Codex",
+            installation: codexInstallation,
+          });
+          const updatedInventory = yield* listRuntimes();
+          const updatedEntry = updatedInventory.runtimes.find(
+            (runtime) => runtime.runtimeId === "codex",
           );
           return {
             runtimeId: input.runtimeId,
             previousVersion: entry.activeVersion,
-            activeVersion: started.installedVersion,
+            activeVersion: completed.installedVersion ?? updatedEntry?.activeVersion ?? null,
             prunedVersions: [],
             reclaimedBytes: 0,
-            inventory: yield* listRuntimes(),
+            inventory: updatedInventory,
           } satisfies UpdateProviderRuntimeResult;
         }
 

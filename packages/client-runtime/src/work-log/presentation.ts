@@ -30,6 +30,7 @@ import {
   type T3ToolSummaryCall,
 } from "@t3tools/client-runtime/t3ToolSummary";
 import { mFallback, msg } from "gt-i18n";
+import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import { t3ToolSentence } from "./t3ToolSentences.ts";
 import type { MFunctionType } from "gt-i18n/types";
 
@@ -836,17 +837,313 @@ export function toolGroupSummaryKind(
   return fallbackKinds.size === 1 ? fallbackKinds.values().next().value! : "mixed";
 }
 
-export function liveThoughtLine(markdown: string): string {
-  const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
-  const text = (heading ?? markdown)
+const LIVE_THOUGHT_TAIL_WINDOW = 2_048;
+const LIVE_THOUGHT_MAX_CHARS = 240;
+const LIVE_THOUGHT_MIN_FRAGMENT_CHARS = 8;
+const LIVE_THOUGHT_HEADING_BODY_MAX_CHARS = 140;
+const LIVE_TOOL_DETAIL_MAX_CHARS = 160;
+const LIVE_OUTPUT_TAIL_WINDOW = 2_048;
+const LIVE_OUTPUT_LINE_MAX_CHARS = 160;
+const ANSI_ESCAPE_PATTERN =
+  /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
+const LIVE_TOOL_DETAIL_KEYS = [
+  "command",
+  "cmd",
+  "file_path",
+  "path",
+  "pattern",
+  "query",
+  "queries",
+  "url",
+  "uri",
+  "target",
+  "title",
+  "description",
+  "objective",
+  "task",
+  "task_name",
+  "prompt",
+  "message",
+  "action",
+] as const;
+
+/** Strips a leading `<signature>...</signature>` reasoning envelope if present. */
+function stripLeadingReasoningSignature(text: string): string {
+  if (text[0] !== "<") return text;
+  const opening = "<signature>";
+  if (opening.startsWith(text)) return "";
+  if (!text.startsWith(opening)) return text;
+  const closing = "</signature>";
+  const end = text.indexOf(closing, opening.length);
+  if (end === -1) return "";
+  let start = end + closing.length;
+  while (start < text.length && (text[start] === "\n" || text[start] === "\r")) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
+function cleanThoughtText(value: string): string {
+  return value
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "")
     .replace(/`+|\*\*|~~/g, "")
     .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?![\w*])/g, "$1$2")
     .replace(/\s+/g, " ")
     .trim();
-  if (heading !== undefined) return text;
+}
+
+function clampThoughtSnippet(text: string, maxChars = LIVE_THOUGHT_MAX_CHARS): string {
+  if (text.length <= maxChars) return text;
+  const trimmed = text.slice(text.length - maxChars).trimStart();
+  const spaceIndex = trimmed.indexOf(" ");
+  return spaceIndex > 0 && spaceIndex < 24 ? `…${trimmed.slice(spaceIndex + 1)}` : `…${trimmed}`;
+}
+
+function clampStartSnippet(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function splitThoughtSentences(paragraph: string): string[] {
   // CJK sentences end in full-width marks with no space after them.
-  const end = /[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?/.exec(text);
-  return end ? text.slice(0, end.index + end[0].length) : text;
+  const sentenceBoundary = /[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?/g;
+  const sentences: string[] = [];
+  let cursor = 0;
+  for (const match of paragraph.matchAll(sentenceBoundary)) {
+    const end = match.index + match[0].length;
+    const slice = paragraph.slice(cursor, end).trim();
+    if (slice.length > 0) sentences.push(slice);
+    cursor = end;
+  }
+  const trailing = paragraph.slice(cursor).trim();
+  if (trailing.length > 0) sentences.push(trailing);
+  return sentences;
+}
+
+function latestSentenceOfParagraph(paragraph: string): string {
+  const sentences = splitThoughtSentences(paragraph);
+  if (sentences.length === 0) return clampThoughtSnippet(paragraph);
+  const chosenSentence =
+    sentences.length > 1 && sentences.at(-1)!.length < LIVE_THOUGHT_MIN_FRAGMENT_CHARS
+      ? sentences.at(-2)!
+      : sentences.at(-1)!;
+  return clampThoughtSnippet(chosenSentence);
+}
+
+export function liveThoughtLine(markdown: string): string {
+  const cleaned = stripLeadingReasoningSignature(markdown);
+  if (!cleaned) return "";
+  // Bounded tail scan keeps long reasoning traces O(1) per streamed chunk.
+  const tail =
+    cleaned.length > LIVE_THOUGHT_TAIL_WINDOW ? cleaned.slice(-LIVE_THOUGHT_TAIL_WINDOW) : cleaned;
+
+  let latestHeading: string | undefined;
+  let latestHeadingEnd = -1;
+  const headingPattern =
+    /(?:^|\r?\n)[ \t]*(?:\*\*([^*\r\n]{2,140})\*\*|#{1,4}[ \t]+([^\r\n]{2,140}))[ \t]*(?=\r?\n|$)/g;
+  for (const match of tail.matchAll(headingPattern)) {
+    const candidate = cleanThoughtText(match[1] ?? match[2] ?? "");
+    if (candidate.length >= 2) {
+      latestHeading = candidate;
+      latestHeadingEnd = match.index + match[0].length;
+    }
+  }
+  if (latestHeading !== undefined) {
+    const afterParagraphs = tail
+      .slice(latestHeadingEnd)
+      .split(/\r?\n\s*\r?\n/)
+      .map(cleanThoughtText)
+      .filter((paragraph) => paragraph.length > 0);
+    // Keep a short heading+summary pair on the heading; once prose continues past it
+    // (multiple paragraphs or a long streaming paragraph), advance to the live text so
+    // the preview never freezes on an earlier heading.
+    if (
+      afterParagraphs.length === 0 ||
+      (afterParagraphs.length === 1 &&
+        afterParagraphs[0]!.length <= LIVE_THOUGHT_HEADING_BODY_MAX_CHARS)
+    ) {
+      return clampThoughtSnippet(latestHeading);
+    }
+    const chosenAfter =
+      afterParagraphs.length > 1 && afterParagraphs.at(-1)!.length < LIVE_THOUGHT_MIN_FRAGMENT_CHARS
+        ? afterParagraphs.at(-2)!
+        : afterParagraphs.at(-1)!;
+    return latestSentenceOfParagraph(chosenAfter);
+  }
+
+  const paragraphs = tail
+    .split(/\r?\n\s*\r?\n/)
+    .map(cleanThoughtText)
+    .filter((paragraph) => paragraph.length > 0);
+  if (paragraphs.length === 0) return "";
+
+  const chosenParagraph =
+    paragraphs.length > 1 && paragraphs.at(-1)!.length < LIVE_THOUGHT_MIN_FRAGMENT_CHARS
+      ? paragraphs.at(-2)!
+      : paragraphs.at(-1)!;
+
+  return latestSentenceOfParagraph(chosenParagraph);
+}
+
+/**
+ * Extracts up to `maxLines` recent lines/sentences from a live reasoning trace so the active
+ * thinking state visibly flows without expanding the entire trace.
+ */
+export function liveThoughtPreviewLines(markdown: string, maxLines = 3): ReadonlyArray<string> {
+  if (maxLines <= 0) return [];
+  const cleaned = stripLeadingReasoningSignature(markdown);
+  if (!cleaned) return [];
+  const tail =
+    cleaned.length > LIVE_THOUGHT_TAIL_WINDOW ? cleaned.slice(-LIVE_THOUGHT_TAIL_WINDOW) : cleaned;
+
+  const rawLines = tail
+    .split(/\r?\n/)
+    .map(cleanThoughtText)
+    .filter((line) => line.length > 0);
+  if (rawLines.length === 0) return [];
+
+  const expanded: string[] = [];
+  for (const line of rawLines.slice(-maxLines)) {
+    const sentences = splitThoughtSentences(line);
+    if (sentences.length > 1) {
+      expanded.push(...sentences);
+    } else {
+      expanded.push(line);
+    }
+  }
+
+  return expanded.slice(-maxLines).map((line) => clampThoughtSnippet(line));
+}
+
+function normalizeLiveDetailText(
+  raw: string,
+  visibleLabel: string,
+  workspaceRoot: string | undefined,
+): string | null {
+  let text = raw.replace(/\s+/gu, " ").trim();
+  if (!text) return null;
+  if (workspaceRoot) {
+    const normalizedRoot = workspaceRoot.replaceAll("\\", "/").replace(/\/+$/u, "");
+    const normalizedText = text.replaceAll("\\", "/");
+    if (
+      normalizedRoot.length > 0 &&
+      normalizedText.toLowerCase().startsWith(`${normalizedRoot.toLowerCase()}/`)
+    ) {
+      text = normalizedText.slice(normalizedRoot.length + 1);
+    }
+  }
+  const normalizedLabel = visibleLabel.replace(/\s+/gu, " ").trim().toLowerCase();
+  if (normalizedLabel.length > 0 && normalizedLabel.includes(text.toLowerCase())) {
+    return null;
+  }
+  return clampStartSnippet(text, LIVE_TOOL_DETAIL_MAX_CHARS);
+}
+
+function readDetailFromObject(record: Record<string, unknown> | null | undefined): string | null {
+  if (!record) return null;
+  for (const key of LIVE_TOOL_DETAIL_KEYS) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+    if (
+      Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((item): item is string => typeof item === "string")
+    ) {
+      const joined = value
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+        .join(", ");
+      if (joined.length > 0) return joined;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a compact inline detail snippet (command arguments, file path, search query, etc.)
+ * to display beside an active tool label so long-running steps stay informative.
+ */
+export function liveWorkEntryDetailSnippet(
+  entry: WorkLogPresentationEntry,
+  visibleLabel: string,
+  workspaceRoot?: string,
+): string | null {
+  if (
+    entry.itemType === "reasoning" ||
+    entry.itemType === "approval_request" ||
+    entry.itemType === "user_input_request" ||
+    entry.itemType === "system_notice" ||
+    entry.itemType === "notification" ||
+    entry.itemType === "error" ||
+    entry.itemType === "compaction"
+  ) {
+    return null;
+  }
+
+  const command = entry.command?.trim();
+  if (command) {
+    const displayCommand = commandDisplayText(command).replace(/\s+/gu, " ").trim();
+    if (!displayCommand) return null;
+    const program = commandProgramName(command);
+    let candidate = displayCommand;
+    if (
+      program &&
+      visibleLabel.toLowerCase().includes(program.toLowerCase()) &&
+      displayCommand.toLowerCase().startsWith(`${program.toLowerCase()} `)
+    ) {
+      const remainder = displayCommand.slice(program.length).trim();
+      if (remainder.length > 0 && !/^[|&;]/u.test(remainder)) {
+        candidate = remainder;
+      }
+    }
+    if (program && candidate.toLowerCase() === program.toLowerCase()) {
+      return null;
+    }
+    return normalizeLiveDetailText(candidate, visibleLabel, workspaceRoot);
+  }
+
+  if (
+    (entry.itemType === "file_search" || entry.itemType === "web_search") &&
+    entry.detail?.trim()
+  ) {
+    return normalizeLiveDetailText(entry.detail, visibleLabel, workspaceRoot);
+  }
+
+  if (entry.itemType === "file_change" && entry.changedFiles?.[0]) {
+    return normalizeLiveDetailText(entry.changedFiles[0], visibleLabel, workspaceRoot);
+  }
+
+  const structuredInput =
+    entry.structuredPayload?.type === "dynamic_tool"
+      ? asRecord(entry.structuredPayload.input)
+      : undefined;
+  const toolDataRecord = asRecord(entry.toolData);
+  const rawDetail =
+    readDetailFromObject(structuredInput) ??
+    readDetailFromObject(asRecord(toolDataRecord?.arguments)) ??
+    readDetailFromObject(asRecord(toolDataRecord?.input)) ??
+    readDetailFromObject(toolDataRecord);
+  if (rawDetail) {
+    return normalizeLiveDetailText(rawDetail, visibleLabel, workspaceRoot);
+  }
+
+  return null;
+}
+
+/**
+ * Extracts the latest `maxLines` non-empty plain-text lines from a streaming command's output
+ * for a compact live tail preview.
+ */
+export function extractLiveCommandOutputLines(text: string, maxLines = 2): ReadonlyArray<string> {
+  if (!text || maxLines <= 0) return [];
+  const tail = text.length > LIVE_OUTPUT_TAIL_WINDOW ? text.slice(-LIVE_OUTPUT_TAIL_WINDOW) : text;
+  const lines = tail
+    .replace(ANSI_ESCAPE_PATTERN, "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/gu, " ").trim())
+    .filter((line) => line.length > 0);
+  return lines.slice(-maxLines).map((line) => clampStartSnippet(line, LIVE_OUTPUT_LINE_MAX_CHARS));
 }

@@ -557,6 +557,8 @@ type MessagesTimelineRowContent =
       expanded: boolean;
       active: boolean;
       thought?: WorkLogEntry;
+      /** True when the latest tool finished and we are awaiting the model's next step. */
+      awaitingNextStep?: boolean;
     }
   | {
       kind: "working";
@@ -1779,6 +1781,12 @@ export function deriveMessagesTimelineRows(
     (latestVisibleToolEntry !== undefined &&
       workEntryIndicatesToolSuccess(latestVisibleToolEntry.entry) &&
       !input.pendingApprovalRequestIds?.size);
+  const awaitingNextStep =
+    latestRunningToolEntry === undefined &&
+    latestVisibleToolEntry !== undefined &&
+    latestVisibleToolEntry.entry.itemType !== "reasoning" &&
+    workEntryIndicatesToolSuccess(latestVisibleToolEntry.entry) &&
+    !input.pendingApprovalRequestIds?.size;
   const latestToolFailed =
     latestRunningToolEntry === undefined &&
     latestVisibleToolEntry !== undefined &&
@@ -1786,7 +1794,8 @@ export function deriveMessagesTimelineRows(
     workEntryDisplayIndicatesToolFailure(latestVisibleToolEntry.entry);
 
   const latestThoughtEntry = visibleActiveToolEntries.findLast(
-    (entry) => entry.entry.itemType === "reasoning" && (entry.entry.detail?.trim() ?? "") !== "",
+    (entry) =>
+      entry.entry.itemType === "reasoning" && liveThoughtLine(entry.entry.detail ?? "") !== "",
   );
   const activeWorkPlacementEntryId = latestVisibleToolEntry?.id;
   const activeWorkRow =
@@ -1805,6 +1814,7 @@ export function deriveMessagesTimelineRows(
             expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
             active: latestToolKeepsActivityLive,
             ...(latestThoughtEntry ? { thought: latestThoughtEntry.entry } : {}),
+            ...(awaitingNextStep ? { awaitingNextStep: true } : {}),
           };
         })()
       : null;
@@ -2925,8 +2935,7 @@ export function handoffRunsSignature(runs: ReadonlyArray<HandoffTimelineRun>): s
     .join("\n");
 }
 
-// Expanded-id sets can be rebuilt during render; comparing them by content keeps
-// the render-time state update in useIncrementalTimelineRows from repeating forever.
+// Expanded-id sets can be rebuilt during render without changing which rows are visible.
 export function sameRowsInput(
   left: MessagesTimelineRowsInput,
   right: MessagesTimelineRowsInput,

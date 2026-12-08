@@ -1,4 +1,8 @@
-import { GitCommandError, OrchestrationDispatchCommandError } from "@t3tools/contracts";
+import {
+  AgentToolsListError,
+  GitCommandError,
+  OrchestrationDispatchCommandError,
+} from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -6,6 +10,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
+import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -29,6 +35,7 @@ import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import { buildSkillsOverview } from "./provider/skillsOverview.ts";
 import { manageSkills } from "./provider/skillsManage.ts";
+import { inspectSkill } from "./provider/skillInspector.ts";
 import {
   AcpRegistryOperationError,
   SkillsOverviewError,
@@ -174,6 +181,7 @@ import {
   isThreadReplayRawPayloadSafe,
   threadReplayEncodedBytes,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
+  withLiveTextDeltas,
 } from "./orchestration-v2/ThreadStream.ts";
 import {
   buildBoundedThreadProjection,
@@ -295,6 +303,8 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import {
+  parseSocketAckWindow,
+  SOCKET_ACK_WINDOW_QUERY_PARAM,
   SOCKET_FRAME_PARTS_QUERY_PARAM,
   splitLargeSocketFrames,
 } from "@t3tools/shared/socketFrameParts";
@@ -935,12 +945,18 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptDedupedBodies?: boolean;
     readonly acceptCompactIds?: boolean;
+    readonly acceptTextDeltas?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
-    // Replay, snapshot, and live tail share one deduper: it must see every delivered record.
-    const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) =>
-      dedupeBodies ? Stream.suspend(() => Stream.map(stream, makeLiveBodyDeduper())) : stream;
+    const textDeltas = input.acceptTextDeltas === true;
+    // Replay, snapshot, and live tail share one encoder and deduper: each must see every delivered record.
+    const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) => {
+      const withDeltas = textDeltas ? withLiveTextDeltas(stream) : stream;
+      return dedupeBodies
+        ? Stream.suspend(() => Stream.map(withDeltas, makeLiveBodyDeduper()))
+        : withDeltas;
+    };
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
 
     yield* Effect.annotateCurrentSpan({
@@ -1480,6 +1496,7 @@ export const layerWsRpc = (
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
+      const agentMcpServers = yield* Effect.serviceOption(AgentMcpServers.AgentMcpServers);
       const analytics = yield* AnalyticsService.AnalyticsService;
       const originProps = clientAnalyticsProps;
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
@@ -2549,6 +2566,19 @@ export const layerWsRpc = (
             stateDir: config.stateDir,
           });
         }),
+        [WS_METHODS.serverInspectSkill]: Effect.fn("WsServer.inspectSkill")(function* (input) {
+          const [providers, settings] = yield* Effect.all([
+            providerRegistry.getProviders,
+            serverSettings.getSettings.pipe(
+              Effect.mapError((error) => new SkillsOverviewError({ message: error.message })),
+            ),
+          ]);
+          return yield* inspectSkill(input, {
+            providers,
+            settings,
+            stateDir: config.stateDir,
+          });
+        }),
         [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: (input) =>
           Effect.annotateCurrentSpan({ "acp_registry.agent_id": input.agentId }).pipe(
             Effect.andThen(
@@ -2770,6 +2800,11 @@ export const layerWsRpc = (
         [WS_METHODS.mcpAppsReadResource]: (input) => mcpAppRequests.readResource(input),
         [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
+        [WS_METHODS.mcpGatewayServers]: () => mcpSignIn.gatewayServers,
+        [WS_METHODS.mcpServerIcons]: () => mcpSignIn.serverIcons,
+        [WS_METHODS.mcpGatewaySignInStart]: (input) => mcpSignIn.gatewaySignInStart(input),
+        [WS_METHODS.mcpGatewaySignInComplete]: (input) => mcpSignIn.gatewaySignInComplete(input),
+        [WS_METHODS.mcpGatewaySignOut]: (input) => mcpSignIn.gatewaySignOut(input),
         [WS_METHODS.providerUploadFeedback]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(
@@ -2916,6 +2951,58 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(peerLinkRequests.answer(input)),
           ),
+        [WS_METHODS.toolsAgentMcpServers]: () =>
+          Option.isSome(agentMcpServers)
+            ? agentMcpServers.value.list
+            : Effect.succeed({ servers: [] }),
+        [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
+          const thread =
+            input.threadId === undefined
+              ? undefined
+              : (yield* threadManagement.getThreadRecords(input.threadId, []).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AgentToolsListError({
+                        message: `Couldn't read thread ${input.threadId}.`,
+                        cause,
+                      }),
+                  ),
+                )).thread;
+          const projectId = thread?.projectId ?? input.projectId ?? null;
+          // Some providers (Claude) scan skills per folder: the thread's worktree or project root.
+          const cwd =
+            thread?.worktreePath ??
+            (projectId === null
+              ? undefined
+              : Option.getOrUndefined(
+                  Option.map(
+                    yield* projectService
+                      .getById(projectId)
+                      .pipe(Effect.orElseSucceed(() => Option.none())),
+                    (project) => project.workspaceRoot,
+                  ),
+                ));
+          if (cwd !== undefined) {
+            const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
+            yield* Effect.forEach(
+              (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
+              (provider) =>
+                providerRegistry.refreshWorkspaceSnapshot({
+                  instanceId: provider.instanceId,
+                  cwd,
+                  scanCwd,
+                }),
+              { concurrency: "unbounded", discard: true },
+            );
+          }
+          return listAgentTools({
+            settings: yield* serverSettings.getSettings,
+            projectId,
+            overrides: undefined,
+            providers: yield* providerRegistry.getProviders,
+            cwd,
+          });
+        }),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -3912,10 +3999,13 @@ export const layer = Layer.unwrap(
         const clientAnalyticsProps = readClientAnalyticsProps(request);
         yield* analytics.recordOwners(readClientOwners(request), "client");
         const reportProfiles = yield* serverBrowser.profileReporter;
+        const ackWindow = parseSocketAckWindow(
+          url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
+        );
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
-            Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol)),
+            Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
             Effect.provide(
               Layer.merge(
                 RpcAuthorization.layer(session.scopes, (method, payload) => {

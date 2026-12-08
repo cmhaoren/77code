@@ -10,6 +10,7 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -424,11 +425,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     const versionProbe = yield* Effect.scoped(
       Effect.gen(function* () {
+        const resolved = yield* resolveSpawnCommand(executable.executablePath, ["--version"], {
+          env,
+        }).pipe(Effect.provideService(HostProcess.Platform, platform));
         const child = yield* spawner.spawn(
-          ChildProcess.make(executable.executablePath, ["--version"], {
+          ChildProcess.make(resolved.command, resolved.args, {
             env,
             extendEnv: false,
-            shell: false,
+            shell: resolved.shell,
             stdin: "ignore",
           }),
         );
@@ -543,27 +547,28 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           stagedHomeDirectory,
         });
 
+        const resolved = yield* resolveSpawnCommand(
+          executable.executablePath,
+          [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--print-timeout",
+            "20s",
+            "--log-file",
+            nullDevice,
+          ],
+          { env },
+        ).pipe(Effect.provideService(HostProcess.Platform, platform));
         const child = yield* spawner.spawn(
-          ChildProcess.make(
-            executable.executablePath,
-            [
-              "-p",
-              "/usage",
-              "--output-format",
-              "json",
-              "--print-timeout",
-              "20s",
-              "--log-file",
-              nullDevice,
-            ],
-            {
-              cwd,
-              env,
-              extendEnv: false,
-              shell: false,
-              stdin: "ignore",
-            },
-          ),
+          ChildProcess.make(resolved.command, resolved.args, {
+            cwd,
+            env,
+            extendEnv: false,
+            shell: resolved.shell,
+            stdin: "ignore",
+          }),
         );
         let interactiveSignIn = false;
         let stderrBytes = 0;

@@ -44,6 +44,12 @@ type Frame = Extract<ServerBrowser.ServerBrowserViewerOutput, { readonly _tag: "
 const isAck = (message: unknown) =>
   typeof message === "object" && message !== null && "type" in message && message.type === "ack";
 
+const isPause = (message: unknown) =>
+  typeof message === "object" && message !== null && "type" in message && message.type === "pause";
+
+const isResume = (message: unknown) =>
+  typeof message === "object" && message !== null && "type" in message && message.type === "resume";
+
 const parseMessage = (chunk: Uint8Array | string): unknown => {
   try {
     return JSON.parse(typeof chunk === "string" ? chunk : textDecoder.decode(chunk));
@@ -75,6 +81,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
   const params = url.value.searchParams;
   const canOperate =
     session.scopes.includes(AuthPreviewOperateScope) && params.get("interactive") !== "false";
+  const paused = params.get("paused") === "true";
   const threadId = params.get("threadId") ?? "";
   const tabId = params.get("tabId") ?? "";
   if (threadId.length === 0 || tabId.length === 0) {
@@ -91,6 +98,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           maxWidth: intParam(params, "maxWidth", 1280, 7680),
           maxHeight: intParam(params, "maxHeight", 800, 4320),
           quality: intParam(params, "quality", DEFAULT_QUALITY, 100),
+          ...(paused ? { paused: true } : {}),
         })
         .pipe(
           Effect.map((viewer) => ({ _tag: "attached" as const, viewer })),
@@ -132,6 +140,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       // queue behind stale images on a slow link.
       let inFlight: Effect.Effect<void> | null = null;
       let pending: Frame | null = null;
+      let streamPaused = paused;
       const disconnectSlowViewer = Effect.sync(() => transport.destroy()).pipe(
         Effect.andThen(Effect.interrupt),
       );
@@ -151,6 +160,9 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         Effect.flatMap((output) => {
           switch (output._tag) {
             case "frame": {
+              if (streamPaused) {
+                return Effect.forkScoped(output.ack).pipe(Effect.asVoid);
+              }
               if (inFlight === null) return sendFrame(output);
               const superseded = pending;
               pending = output;
@@ -181,6 +193,16 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       // Incoming messages share the session span; frame acknowledgements are frequent.
       const receive = Effect.fnUntraced(function* (chunk: Uint8Array | string) {
         const message = parseMessage(chunk);
+        if (isPause(message) || isResume(message)) {
+          const nextPaused = isPause(message);
+          streamPaused = nextPaused;
+          const dropped = nextPaused ? pending : null;
+          if (nextPaused) pending = null;
+          return yield* Effect.andThen(
+            dropped ? Effect.forkScoped(dropped.ack) : Effect.void,
+            viewer.setPaused(nextPaused).pipe(Effect.forkScoped, Effect.asVoid),
+          );
+        }
         // Ownership serializes actions in the service. Keep reading so dialog
         // replies and takeover can unblock an action already waiting on the page.
         if (!isAck(message))
@@ -188,9 +210,9 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
             ? viewer.input(message).pipe(Effect.forkScoped, Effect.asVoid)
             : Effect.void;
         const ack = inFlight;
-        const next = pending;
+        const next = !streamPaused ? pending : null;
         inFlight = null;
-        pending = null;
+        if (next !== null) pending = null;
         // Forked: Chromium acks are paced and must not hold up input.
         return yield* Effect.andThen(
           ack ? Effect.forkScoped(ack) : Effect.void,

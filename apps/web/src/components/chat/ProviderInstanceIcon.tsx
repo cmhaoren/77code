@@ -13,6 +13,7 @@ import {
   ClaudeAI,
   DeepSeekIcon,
   Icon,
+  MiniMaxIcon,
   OllamaIcon,
   OpenAI,
   OpenRouterIcon,
@@ -77,6 +78,9 @@ export function providerTextColor(driverKind: ProviderDriverKind): {
 
 const DSH_AGENT_ID = /^(?:deepseek-harness|dsh)$/iu;
 const DSH_DISPLAY_NAME = /^(?:deepseek\s+harness|dsh)$/iu;
+const MINIMAX_AGENT_ID = /^(?:minimax-code|minimax|mcode)$/iu;
+const MINIMAX_DISPLAY_NAME = /^minimax(?:\s+code)?$/iu;
+const MINIMAX_REGISTRY_ICON_URL = /\/minimax-code\.svg(?:$|[?#])/iu;
 
 function isDeepSeekHarnessAgentId(agentId: string | undefined): boolean {
   return typeof agentId === "string" && DSH_AGENT_ID.test(agentId.trim());
@@ -86,12 +90,35 @@ function isDeepSeekHarnessDisplayName(displayName: string | undefined): boolean 
   return typeof displayName === "string" && DSH_DISPLAY_NAME.test(displayName.trim());
 }
 
+export function isMiniMaxCodeProviderIcon(input: {
+  readonly driverKind: ProviderDriverKind;
+  readonly agentId?: string | undefined;
+  readonly iconUrl?: string | undefined;
+  readonly displayName?: string | undefined;
+}): boolean {
+  if (input.driverKind !== "acpRegistry") return false;
+  if (typeof input.agentId === "string" && MINIMAX_AGENT_ID.test(input.agentId.trim())) {
+    return true;
+  }
+  const explicitUrl = resolveOfficialAcpRegistryIconUrl(input.iconUrl ?? null);
+  if (explicitUrl !== null && MINIMAX_REGISTRY_ICON_URL.test(explicitUrl)) {
+    return true;
+  }
+  return (
+    input.agentId === undefined &&
+    explicitUrl === null &&
+    typeof input.displayName === "string" &&
+    MINIMAX_DISPLAY_NAME.test(input.displayName.trim())
+  );
+}
+
 export function resolveProviderInstanceAcpRegistryIconUrl(input: {
   readonly driverKind: ProviderDriverKind;
   readonly agentId?: string | undefined;
   readonly iconUrl?: string | undefined;
 }): string | null {
   if (input.driverKind !== "acpRegistry") return null;
+  if (isMiniMaxCodeProviderIcon(input)) return null;
   const explicitUrl = resolveOfficialAcpRegistryIconUrl(input.iconUrl ?? null);
   if (explicitUrl !== null) return explicitUrl;
   if (isDeepSeekHarnessAgentId(input.agentId)) return null;
@@ -127,13 +154,22 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   const isAcpRegistry = props.driverKind === "acpRegistry";
   // A custom OpenAI-compatible endpoint has no brand: show its name, marked with the protocol.
   const isCustomEndpoint = props.driverKind === "openaiCompatible";
-  const acpRegistryIconUrl = resolveProviderInstanceAcpRegistryIconUrl({
+  const isMiniMaxCode = isMiniMaxCodeProviderIcon({
     driverKind: props.driverKind,
     agentId: props.acpRegistryAgentId,
     iconUrl: props.acpRegistryIconUrl,
+    displayName: props.displayName,
   });
+  const acpRegistryIconUrl = isMiniMaxCode
+    ? null
+    : resolveProviderInstanceAcpRegistryIconUrl({
+        driverKind: props.driverKind,
+        agentId: props.acpRegistryAgentId,
+        iconUrl: props.acpRegistryIconUrl,
+      });
   const isDeepSeekHarness =
     isAcpRegistry &&
+    !isMiniMaxCode &&
     acpRegistryIconUrl === null &&
     (isDeepSeekHarnessAgentId(props.acpRegistryAgentId) ||
       (props.acpRegistryAgentId === undefined && isDeepSeekHarnessDisplayName(props.displayName)));
@@ -147,7 +183,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       style={accentStyle}
       data-provider-accent-color={accentColor}
     >
-      {isDeepSeekHarness ? (
+      {isMiniMaxCode ? (
+        <MiniMaxIcon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
+      ) : isDeepSeekHarness ? (
         <DeepSeekIcon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
       ) : isAcpRegistry ? (
         <AcpRegistryAgentIcon

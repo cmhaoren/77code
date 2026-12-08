@@ -681,6 +681,7 @@ export const checkAcpRegistryProviderReadiness = Effect.fn(
 });
 
 const FACTORY_USAGE_CACHE_TTL_MS = 5 * 60 * 1_000;
+const DSH_PARTIAL_USAGE_CACHE_TTL_MS = 45 * 1_000;
 
 export type AcpRegistryDriverEnv =
   | AcpRegistryAdapterV2DriverEnv
@@ -815,12 +816,14 @@ export const AcpRegistryDriver: ProviderDriver<
               return { result: cacheState.entry.result, generation: cacheState.generation };
             }
             const startedGeneration = cacheState.generation;
+            const previousUsageLimits = cacheState.entry?.result.usageLimits;
             const result = yield* (
               isFactoryDroid
                 ? readFactoryUsageLimits(processEnvironment)
                 : readDshUsageLimits({
                     settings: effectiveConfig,
                     environment: processEnvironment,
+                    previousUsageLimits,
                   })
             ).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -831,20 +834,32 @@ export const AcpRegistryDriver: ProviderDriver<
               Effect.provideService(HostProcess.HomeDirectory, hostHomeDirectory),
             );
             const completedAt = yield* Clock.currentTimeMillis;
-            return yield* Ref.modify(usageLimitsCache, (current) =>
-              current.generation !== startedGeneration
-                ? ([null, current] as const)
-                : ([
-                    { result, generation: startedGeneration },
-                    {
-                      generation: startedGeneration,
-                      entry: {
-                        result,
-                        expiresAt: completedAt + FACTORY_USAGE_CACHE_TTL_MS,
-                      },
-                    },
-                  ] as const),
-            );
+            const isPartialOrFailed =
+              ("partialFailure" in result && result.partialFailure === true) ||
+              result.usageLimits.unavailable?.reason === "probeFailed";
+            const cacheTtlMs = isPartialOrFailed
+              ? DSH_PARTIAL_USAGE_CACHE_TTL_MS
+              : FACTORY_USAGE_CACHE_TTL_MS;
+            return yield* Ref.modify(usageLimitsCache, (current) => {
+              if (current.generation !== startedGeneration) {
+                return [null, current] as const;
+              }
+              const retainPreviousOnTotalFailure =
+                result.usageLimits.unavailable?.reason === "probeFailed" &&
+                current.entry !== null &&
+                !current.entry.result.usageLimits.unavailable;
+              const cachedResult = retainPreviousOnTotalFailure ? current.entry.result : result;
+              return [
+                { result, generation: startedGeneration },
+                {
+                  generation: startedGeneration,
+                  entry: {
+                    result: cachedResult,
+                    expiresAt: completedAt + cacheTtlMs,
+                  },
+                },
+              ] as const;
+            });
           });
     // Refreshes rebuild the snapshot from the probe, so per-model options
     // learned from earlier sessions are kept here, persisted to disk, and synced

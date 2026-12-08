@@ -35,7 +35,10 @@ import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as ManagedRelayDpopSigner from "../relay/managedRelay.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import type { EnvironmentShellState } from "./shell.ts";
-import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+import {
+  fetchEnvironmentFullThreadSnapshot,
+  fetchEnvironmentThreadTranscript,
+} from "./threadTranscriptHttp.ts";
 
 export function createOrchestrationEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
@@ -210,6 +213,42 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     stopWorkflow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:stop-workflow",
       tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
+    }),
+    // Full unbounded thread projection for export/copy, loaded over the HTTP snapshot endpoint so
+    // long threads are never silently truncated at the compatibility WS window limit.
+    getThreadProjection: createEnvironmentCommand(runtime, {
+      label: "environment-data:orchestration:get-thread-projection",
+      execute: Effect.fn("orchestration.getThreadProjection")(function* (input: {
+        readonly threadId: ThreadId;
+      }) {
+        const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+        const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+        if (Option.isNone(prepared)) {
+          return yield* new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            ...translatableMessage(msg("The source environment is not connected.")),
+          });
+        }
+        const snapshot = yield* fetchEnvironmentFullThreadSnapshot({
+          prepared: prepared.value,
+          threadId: input.threadId,
+          signer: yield* Effect.serviceOption(ManagedRelayDpopSigner.ManagedRelayDpopSigner),
+          remoteAuthorization: yield* Effect.serviceOption(
+            RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+          ),
+        });
+        return snapshot.projection;
+      }),
+      concurrency: {
+        mode: "singleFlight",
+        key: ({
+          environmentId,
+          input,
+        }: {
+          readonly environmentId: EnvironmentId;
+          readonly input: { readonly threadId: ThreadId };
+        }) => `${environmentId}:${input.threadId}`,
+      },
     }),
     forceStopThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:force-stop-thread",

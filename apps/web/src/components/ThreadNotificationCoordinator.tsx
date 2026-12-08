@@ -8,7 +8,12 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type {
+  DesktopTaskbarIconState,
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ThreadId,
+} from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -29,6 +34,7 @@ import {
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
+  setDesktopTaskbarIcon,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
@@ -63,6 +69,22 @@ interface WatchedEnvironment {
  * Turns thread status transitions in every connected environment into sounds, in-app toasts,
  * and desktop notifications, and keeps the dock badge in step with the unread ones.
  */
+type ActiveTaskbarIconState = Exclude<DesktopTaskbarIconState, "idle">;
+
+const TASKBAR_STATE_PRIORITY: Readonly<Record<ActiveTaskbarIconState, number>> = {
+  completed: 1,
+  failed: 2,
+  attention: 3,
+};
+
+function mergeTaskbarState(
+  current: ActiveTaskbarIconState | undefined,
+  next: ActiveTaskbarIconState,
+): ActiveTaskbarIconState {
+  if (current === undefined) return next;
+  return TASKBAR_STATE_PRIORITY[next] >= TASKBAR_STATE_PRIORITY[current] ? next : current;
+}
+
 export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
@@ -71,7 +93,41 @@ export function startThreadNotifications(
     string,
     { environmentId: EnvironmentId; threadId: ThreadId; notification: Notification }
   >();
+  const backgroundTaskbarAlerts = new Map<string, ActiveTaskbarIconState>();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
+  const hasDesktopTaskbarIcon = () =>
+    typeof window !== "undefined" && typeof window.desktopBridge?.setTaskbarIcon === "function";
+  const isWindowForeground = () => document.visibilityState === "visible" && document.hasFocus();
+
+  const resolveEffectiveTaskbarState = (): DesktopTaskbarIconState => {
+    if (isWindowForeground()) return "idle";
+    const hidden = registry.get(environmentThreadShells.hiddenThreadKeysAtom);
+    for (const [environmentId, entry] of watched) {
+      for (const state of entry.previous.values()) {
+        if (state.thread.archivedAt !== null) continue;
+        if (hidden.has(threadKey({ environmentId, threadId: state.thread.id }))) continue;
+        if (state.status === "approval" || state.status === "input" || state.status === "request") {
+          return "attention";
+        }
+      }
+    }
+    let best: ActiveTaskbarIconState | undefined;
+    for (const [key, alertState] of backgroundTaskbarAlerts) {
+      if (hidden.has(key)) continue;
+      best = mergeTaskbarState(best, alertState);
+    }
+    return best ?? "idle";
+  };
+
+  const syncTaskbarIcon = () => {
+    if (!hasDesktopTaskbarIcon()) return;
+    setDesktopTaskbarIcon(resolveEffectiveTaskbarState());
+  };
+
+  const clearTaskbarAlerts = () => {
+    backgroundTaskbarAlerts.clear();
+    if (hasDesktopTaskbarIcon()) setDesktopTaskbarIcon("idle");
+  };
 
   const trackNotification = (
     environmentId: EnvironmentId,
@@ -123,6 +179,10 @@ export function startThreadNotifications(
       pending.delete(tag);
     }
     if (count !== pending.size) setNotificationBadge(pending.size);
+    for (const key of backgroundTaskbarAlerts.keys()) {
+      if (shouldClose(key)) backgroundTaskbarAlerts.delete(key);
+    }
+    syncTaskbarIcon();
   };
   const clearPending = () => {
     for (const { notification } of pending.values()) notification.close();
@@ -160,6 +220,16 @@ export function startThreadNotifications(
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
       );
+    }
+    if (!isWindowForeground() && hasDesktopTaskbarIcon()) {
+      const alertKey = threadKey({ environmentId, threadId: thread.id });
+      const alertState: ActiveTaskbarIconState =
+        kind === "completion" ? "completed" : status === "failed" ? "failed" : "attention";
+      backgroundTaskbarAlerts.set(
+        alertKey,
+        mergeTaskbarState(backgroundTaskbarAlerts.get(alertKey), alertState),
+      );
+      syncTaskbarIcon();
     }
     if (
       inAppNotificationsEnabled &&
@@ -305,12 +375,24 @@ export function startThreadNotifications(
     entry.gate.retain(new Set(next.keys()));
     const now = Date.now();
     for (const [prior, state] of changed) {
+      if (
+        state.status !== "approval" &&
+        state.status !== "input" &&
+        state.status !== "request" &&
+        state.status !== "limited"
+      ) {
+        const key = threadKey({ environmentId, threadId: state.thread.id });
+        if (backgroundTaskbarAlerts.get(key) === "attention") {
+          backgroundTaskbarAlerts.delete(key);
+        }
+      }
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
+    syncTaskbarIcon();
   };
 
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
@@ -362,7 +444,8 @@ export function startThreadNotifications(
 
   const syncEnvironments = () => {
     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
-    const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
+    const enabled =
+      notificationMode !== "off" || inAppNotificationsEnabled || hasDesktopTaskbarIcon();
     if (!enabled) closeToasts(() => true);
     const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
     const activeIds = new Set(environmentIds);
@@ -386,6 +469,10 @@ export function startThreadNotifications(
       pending.delete(tag);
     }
     if (count !== pending.size) setNotificationBadge(pending.size);
+    for (const key of backgroundTaskbarAlerts.keys()) {
+      if (!activeIds.has(parseThreadKey(key).environmentId)) backgroundTaskbarAlerts.delete(key);
+    }
+    syncTaskbarIcon();
   };
 
   // Listeners that only exist for some notification modes, rebuilt when the mode changes.
@@ -440,13 +527,36 @@ export function startThreadNotifications(
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
   onSettings();
 
+  const onWindowFocus = () => {
+    clearTaskbarAlerts();
+  };
+  const onWindowBlurOrVisibility = () => {
+    if (isWindowForeground()) clearTaskbarAlerts();
+    else syncTaskbarIcon();
+  };
+  const unsubscribeTaskbarBadgeClear = hasDesktopTaskbarIcon()
+    ? window.desktopBridge?.onNotificationBadgeClear(clearTaskbarAlerts)
+    : undefined;
+  if (hasDesktopTaskbarIcon()) {
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("blur", onWindowBlurOrVisibility);
+    document.addEventListener("visibilitychange", onWindowBlurOrVisibility);
+  }
+
   return () => {
     unsubscribeSettings();
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
+    unsubscribeTaskbarBadgeClear?.();
+    if (hasDesktopTaskbarIcon()) {
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("blur", onWindowBlurOrVisibility);
+      document.removeEventListener("visibilitychange", onWindowBlurOrVisibility);
+    }
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
+    clearTaskbarAlerts();
     stopModeListeners();
     closeToasts(() => true);
   };

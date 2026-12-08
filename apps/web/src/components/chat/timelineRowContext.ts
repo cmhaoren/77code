@@ -120,6 +120,10 @@ export interface TimelineRowActivityState {
   latestRunId: RunId | null;
   backgroundWorktreeSetup: WorktreeSetupSnapshot | null;
   liveAnswerPreview: string | null;
+  /** Returns wall-clock ms of the latest observed streaming event in the active run. */
+  getLastActivityAtMs?: (() => number | null) | undefined;
+  /** Marks wall-clock progress from auxiliary live streams (e.g. command output tail). */
+  recordLiveActivity?: (() => void) | undefined;
 }
 
 export const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);

@@ -87,6 +87,8 @@ describe("V2 preview upgrade", () => {
         [105, "TaskFolders"],
         [106, "Memos"],
         [107, "MemoAttachments"],
+        [108, "DropCommandReceiptSequenceIndex"],
+        [109, "CleanMessageSearchIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -96,6 +98,10 @@ describe("V2 preview upgrade", () => {
       assert.deepStrictEqual(
         history.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_orch_command_receipts_sequence'`,
+        [],
       );
       assert.deepStrictEqual(
         yield* sql`SELECT created_at FROM effect_sql_migrations WHERE migration_id = 55`,
@@ -217,6 +223,8 @@ describe("V2 preview upgrade", () => {
         [105, "TaskFolders"],
         [106, "Memos"],
         [107, "MemoAttachments"],
+        [108, "DropCommandReceiptSequenceIndex"],
+        [109, "CleanMessageSearchIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

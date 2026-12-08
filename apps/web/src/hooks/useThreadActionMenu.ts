@@ -26,9 +26,12 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { exportOrCopyThreadMarkdown } from "../lib/threadMarkdownExport";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
@@ -94,6 +97,9 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const getThreadProjection = useAtomCommand(orchestrationEnvironment.getThreadProjection, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
@@ -321,6 +327,30 @@ export function useThreadActionMenu(input: {
         case "copy-thread-id":
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
           return;
+        case "copy-markdown":
+        case "export-markdown": {
+          const project = projects.find(
+            (candidate) =>
+              candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+          );
+          await exportOrCopyThreadMarkdown({
+            mode: action === "copy-markdown" ? "copy" : "export",
+            threadId: thread.id,
+            threadTitle: thread.title,
+            projectName: project?.title ?? null,
+            getThreadProjection: async ({ threadId }) => {
+              const result = await getThreadProjection({
+                environmentId: threadRef.environmentId,
+                input: { threadId },
+              });
+              if (result._tag === "Failure") {
+                throw squashAtomCommandFailure(result);
+              }
+              return result.value;
+            },
+          });
+          return;
+        }
         case "lock":
         case "unlock":
           useUiStateStore.getState().setThreadLocked(threadKey, action === "lock");

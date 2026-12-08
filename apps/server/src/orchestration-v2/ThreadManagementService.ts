@@ -899,7 +899,14 @@ const make = Effect.gen(function* () {
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
-    const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+    // A fresh send, or one that asks for a result, never joins a running turn.
+    const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
+    const mode =
+      startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
+    const target =
+      mode === "queue"
+        ? { ...(yield* getProjectThreadRecords(input, [])), runs: [], providerTurns: [] }
+        : yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
     if (target.thread.archivedAt !== null) {
       return yield* new ThreadManagementThreadArchivedError({
         threadId: input.threadId,
@@ -913,13 +920,7 @@ const make = Effect.gen(function* () {
         problem: schemaProblem,
       });
     }
-    const steerableRun = latestSteerableRun(target);
-    // A fresh send, or one that asks for a result, never joins a running turn.
-    const mode =
-      (input.freshContext || input.outputSchema !== undefined) &&
-      (input.mode === "steer" || input.mode === "restart")
-        ? "queue"
-        : input.mode;
+    const steerableRun = mode === "queue" ? undefined : latestSteerableRun(target);
     const explicitSteer = mode === "steer" || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
@@ -985,7 +986,8 @@ const make = Effect.gen(function* () {
     });
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
-      turnItemTypes: ["user_message"],
+      runForMessageId: input.messageId,
+      firstUserMessageItemForMessageId: input.messageId,
     });
     const message = projection.messages.find((candidate) => candidate.id === input.messageId);
     const run =

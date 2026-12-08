@@ -1,6 +1,13 @@
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
-import { threadErrorText } from "@t3tools/client-runtime/state/threads";
+import {
+  INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
+  threadErrorText,
+  transitionThreadHistoryAutoLoad,
+  type ThreadHistoryAutoLoadBoundary,
+  type ThreadHistoryAutoLoadState,
+  type ThreadHistoryAutoLoadViewport,
+} from "@t3tools/client-runtime/state/threads";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
@@ -122,6 +129,7 @@ import {
   LiveWorkEntryTimelineRow,
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
+import { computeLiveActivitySignature } from "./TimelineWorkGroupRows.logic";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
@@ -751,7 +759,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     runningRunId,
     expandedRunIds: visibleExpandedRunIds,
     expandedAttemptIds: visibleExpandedAttemptIds,
-    expandedWorkGroupIds,
+    expandedWorkGroupIds: paintedExpandedWorkGroupIds,
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
@@ -1046,8 +1054,118 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onIsAtEndChange(isAtEnd);
     }
     scheduleMinimapRefresh();
+    if (historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
+      dispatchHistoryAutoLoad("scroll");
+    }
   };
 
+  const historyAutoLoadSuppressed =
+    restoringThreadPosition ||
+    settlingListIdentity !== null ||
+    findActive ||
+    citationPositioning ||
+    anchoredEndSpace !== undefined;
+  const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(
+    INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
+  );
+  const autoLoadThreadKeyRef = useRef(listIdentityKey);
+  const autoLoadSettleFrameRef = useRef<number | null>(null);
+  const cancelAutoLoadSettleFrame = () => {
+    if (autoLoadSettleFrameRef.current !== null) {
+      cancelAnimationFrame(autoLoadSettleFrameRef.current);
+      autoLoadSettleFrameRef.current = null;
+    }
+  };
+  const historyLeadingItemId = (firstRow: MessagesTimelineRow | undefined): string | null =>
+    firstRow === undefined
+      ? null
+      : firstRow.kind === "work" || firstRow.kind === "work-live"
+        ? (firstRow.groupedEntries[0]?.id ?? firstRow.id)
+        : firstRow.id;
+  const dispatchHistoryAutoLoad = (type: "scroll" | "intent-up" | "sync" | "layout-settled") => {
+    if (historyControls === undefined && historyAutoLoadRef.current.phase === "idle") return;
+    const listState = listRef.current?.getState?.();
+    const scrollNode = listRef.current?.getScrollableNode();
+    if (!listState || !scrollNode || listState.data !== rows) return;
+    const viewport: ThreadHistoryAutoLoadViewport = {
+      scrollOffset: scrollNode.scrollTop,
+      viewportSize: scrollNode.clientHeight,
+      contentSize: scrollNode.scrollHeight,
+      timestampMs: performance.now(),
+      suppressed: historyAutoLoadSuppressed,
+    };
+    const boundary: ThreadHistoryAutoLoadBoundary = {
+      hasMoreHistory: historyControls?.hasMoreHistory ?? false,
+      loading: historyControls?.loading ?? false,
+      error: historyControls?.error ?? null,
+      leadingItemId: historyLeadingItemId(rows[0]),
+      gaps: [],
+    };
+    const next = transitionThreadHistoryAutoLoad(historyAutoLoadRef.current, {
+      type,
+      viewport,
+      boundary,
+    });
+    historyAutoLoadRef.current = next.state;
+    if (next.effect?.type === "load" && next.effect.target.kind === "top") {
+      historyControls?.onLoadEarlier();
+    }
+  };
+  const dispatchHistoryAutoLoadStable = useStableCallback(dispatchHistoryAutoLoad);
+  const historyLeadingId = historyLeadingItemId(rows[0]);
+
+  const syncHistoryAutoLoadStable = useStableCallback(
+    (snapshot: {
+      readonly threadKey: string;
+      readonly hasMoreHistory: boolean;
+      readonly loading: boolean;
+      readonly error: string | null;
+      readonly leadingItemId: string | null;
+      readonly suppressed: boolean;
+    }) => {
+      if (autoLoadThreadKeyRef.current !== snapshot.threadKey) {
+        autoLoadThreadKeyRef.current = snapshot.threadKey;
+        cancelAutoLoadSettleFrame();
+        historyAutoLoadRef.current = transitionThreadHistoryAutoLoad(historyAutoLoadRef.current, {
+          type: "reset",
+        }).state;
+      }
+      dispatchHistoryAutoLoad("sync");
+      if (historyAutoLoadRef.current.phase !== "settling") {
+        cancelAutoLoadSettleFrame();
+        return undefined;
+      }
+      cancelAutoLoadSettleFrame();
+      autoLoadSettleFrameRef.current = requestAnimationFrame(() => {
+        autoLoadSettleFrameRef.current = null;
+        if (historyAutoLoadRef.current.phase === "settling") {
+          dispatchHistoryAutoLoadStable("layout-settled");
+        }
+      });
+      return () => cancelAutoLoadSettleFrame();
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs the imperative scroll history auto-loader with thread switches, load completion, and layout settle
+  useEffect(
+    () =>
+      syncHistoryAutoLoadStable({
+        threadKey: listIdentityKey,
+        hasMoreHistory: historyControls?.hasMoreHistory ?? false,
+        loading: historyControls?.loading ?? false,
+        error: historyControls?.error ?? null,
+        leadingItemId: historyLeadingId,
+        suppressed: historyAutoLoadSuppressed,
+      }),
+    [
+      historyAutoLoadSuppressed,
+      historyControls?.error,
+      historyControls?.hasMoreHistory,
+      historyControls?.loading,
+      historyLeadingId,
+      listIdentityKey,
+      syncHistoryAutoLoadStable,
+    ],
+  );
   const measureTimelineGutter = (viewportElement: HTMLElement) => {
     const viewportWidth = viewportElement.getBoundingClientRect().width;
     const contentWidth =
@@ -1069,6 +1187,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // frame the previous thread scheduled laid out the previous thread's rows.
     if (laidOutData === rows) {
       setSettlingListIdentity((current) => (current === listIdentityKey ? null : current));
+      if (historyAutoLoadRef.current.phase === "settling") {
+        cancelAutoLoadSettleFrame();
+        dispatchHistoryAutoLoad("layout-settled");
+      }
     }
     handleScroll();
   });
@@ -1179,6 +1301,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
     latestRun?.startedAt != null
       ? worktreeSetup
       : null;
+  const lastActivityAtRef = useRef<number | null>(null);
+  const liveActivitySignature = isWorking
+    ? computeLiveActivitySignature(latestRun?.runId ?? null, timelineEntries)
+    : "";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks latest streaming event timestamp in a ref for the DOM-ticking quiet indicator without re-rendering
+  useEffect(() => {
+    if (!isWorking || liveActivitySignature === "") {
+      lastActivityAtRef.current = null;
+      return;
+    }
+    lastActivityAtRef.current = Date.now();
+  }, [isWorking, liveActivitySignature]);
+
   const activityState: TimelineRowActivityState = {
     isWorking,
     isCompacting: compactionAwaitingRow,
@@ -1190,6 +1325,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     latestRunId: latestRun?.runId ?? null,
     liveAnswerPreview:
       isWorking && toolCallVisibility === "zen" ? liveAnswerPreview(timelineEntries) : null,
+    getLastActivityAtMs: () => lastActivityAtRef.current,
+    recordLiveActivity: () => {
+      lastActivityAtRef.current = Date.now();
+    },
   };
   // Mounted in both the empty and filled timeline so a thread's first turn
   // starts from a baseline instead of a fresh, silent region.
@@ -1272,6 +1411,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const stopDisclosureReveal = viewport?.subscribe(() => {
       disclosureRevealRef.current = null;
     });
+    const stopListeningToViewportNavigation = viewport?.subscribe((navigation) => {
+      if (
+        (navigation.source === "wheel" || navigation.source === "key") &&
+        navigation.direction === "up" &&
+        scrollNode &&
+        scrollNode.scrollTop <= 1
+      ) {
+        dispatchHistoryAutoLoadStable("intent-up");
+      }
+    });
     let contentSizeFrame: number | null = null;
     // LegendList lays rows out from layout effects; the next frame sees them settled.
     let scheduledData: unknown = null;
@@ -1297,6 +1446,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       stopListeningToContentSize?.();
       stopRememberingRelease?.();
       stopDisclosureReveal?.();
+      stopListeningToViewportNavigation?.();
+      cancelAutoLoadSettleFrame();
       if (contentSizeFrame !== null) cancelAnimationFrame(contentSizeFrame);
       if (disclosureRevealFrameRef.current !== null) {
         cancelAnimationFrame(disclosureRevealFrameRef.current);

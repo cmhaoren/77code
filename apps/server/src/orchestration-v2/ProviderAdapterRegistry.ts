@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import { SuppressAntigravityUsageProbe } from "../provider/AntigravityProvider.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import { brokenRuntimeError } from "../provider/providerCompatibility.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -100,7 +101,12 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   if (!adapter.checksVersionAtHandshake) {
                     let refused = yield* refuseBroken(yield* instance.snapshot.getSnapshot);
                     // The last probe may predate an update, so look again before refusing.
-                    if (refused) refused = yield* refuseBroken(yield* instance.snapshot.refresh);
+                    if (refused)
+                      refused = yield* refuseBroken(
+                        yield* instance.snapshot.refresh.pipe(
+                          Effect.provideService(SuppressAntigravityUsageProbe, true),
+                        ),
+                      );
                     if (refused) return yield* refused;
                   }
                   if (!auth) return yield* adapter.openSession(input);

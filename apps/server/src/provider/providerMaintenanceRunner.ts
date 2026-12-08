@@ -23,6 +23,7 @@ import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeUtil from "node:util";
 
+import { SuppressAntigravityUsageProbe } from "./AntigravityProvider.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
@@ -255,6 +256,15 @@ function trimNullable(value: string): string | null {
 function truncateText(value: string, maxLength: number): string {
   return value.length <= maxLength ? value : value.slice(0, maxLength);
 }
+
+const DRAIN_SKIPPED_RESULT: ProviderMaintenanceCommandResult = {
+  exitCode: 0,
+  timedOut: false,
+  stdout: "",
+  stderr: "",
+  stdoutTruncated: false,
+  stderrTruncated: false,
+};
 
 function commandOutput(result: ProviderMaintenanceCommandResult): string | null {
   const output = trimNullable([result.stderr, result.stdout].filter(Boolean).join("\n\n"));
@@ -502,23 +512,32 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               );
             }
 
-            const manifest = yield* manifestService.current;
-            // Check compatibility against what an unpinned command would install now.
-            const candidateVersion =
-              targetVersion ??
-              (yield* invalidateLatestProviderVersion(fresh).pipe(
-                Effect.andThen(resolveLatestProviderVersion(fresh)),
-                Effect.provideService(HttpClient.HttpClient, httpClient),
-                Effect.provideService(
-                  ProviderLatestVersions.ProviderLatestVersions,
-                  latestVersions,
-                ),
-              ));
-            const advisory = ModelManifest.providerCompatibility(
-              manifest,
-              provider,
-              candidateVersion,
-            );
+            const resolveCandidate = Effect.gen(function* () {
+              // Check compatibility against what an unpinned command would install now.
+              const candidateVersion =
+                targetVersion ??
+                (yield* invalidateLatestProviderVersion(fresh).pipe(
+                  Effect.andThen(resolveLatestProviderVersion(fresh)),
+                  Effect.provideService(HttpClient.HttpClient, httpClient),
+                  Effect.provideService(
+                    ProviderLatestVersions.ProviderLatestVersions,
+                    latestVersions,
+                  ),
+                ));
+              const manifest = yield* manifestService.current;
+              const advisory = ModelManifest.providerCompatibility(
+                manifest,
+                provider,
+                candidateVersion,
+              );
+              const unverifiedLatest =
+                targetVersion === undefined &&
+                fresh.requireVerifiedLatestVersion === true &&
+                candidateVersion === null;
+              return { candidateVersion, advisory, unverifiedLatest };
+            });
+
+            const { candidateVersion, advisory, unverifiedLatest } = yield* resolveCandidate;
             const command =
               targetVersion !== undefined
                 ? makeTargetedProviderUpdateAction(fresh, targetVersion)
@@ -528,7 +547,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 ? !command ||
                   advisory?.recommendedVersion !== targetVersion ||
                   advisory.status !== "supported"
-                : advisory?.status === "broken" || advisory?.status === "unsupported";
+                : unverifiedLatest ||
+                  advisory?.status === "broken" ||
+                  advisory?.status === "unsupported";
             if (rejected || !command) {
               return yield* finish(
                 makeUpdateState({
@@ -538,7 +559,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   message:
                     targetVersion !== undefined
                       ? "This version is no longer recommended or this installer cannot install a specific version. Refresh provider settings."
-                      : "The latest provider version is incompatible with this T3 Code release. Review provider settings.",
+                      : unverifiedLatest
+                        ? "Could not verify the latest provider version. Check the network connection and try again."
+                        : "The latest provider version is incompatible with this T3 Code release. Review provider settings.",
                 }),
               );
             }
@@ -548,7 +571,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 (candidate) => candidate.instanceId === instanceId,
               );
               const precheck = yield* verifyFromRefresh(
-                providerRegistry.refreshInstance(instanceId),
+                providerRegistry
+                  .refreshInstance(instanceId)
+                  .pipe(Effect.provideService(SuppressAntigravityUsageProbe, true)),
                 provider,
                 fresh,
                 instanceId,
@@ -585,13 +610,43 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               update.lockKey,
             );
             yield* setRunningMessage("Waiting for running provider work to finish.");
+            let postDrainFailure: string | null = null;
             const result = yield* installationGate.update(
               sharingInstances,
-              setRunningMessage(`Running ${describeCommand(command)}`).pipe(
-                Effect.andThen(runMaintenanceCommand(command, setRunningMessage)),
-              ),
+              Effect.gen(function* () {
+                // The drain can take minutes; recheck what an unpinned updater would install.
+                if (targetVersion === undefined && fresh.requireVerifiedLatestVersion === true) {
+                  yield* setRunningMessage("Checking for the latest version");
+                  const rechecked = yield* resolveCandidate;
+                  if (rechecked.unverifiedLatest) {
+                    postDrainFailure =
+                      "Could not verify the latest provider version. Check the network connection and try again.";
+                    return DRAIN_SKIPPED_RESULT;
+                  }
+                  if (
+                    rechecked.advisory?.status === "broken" ||
+                    rechecked.advisory?.status === "unsupported"
+                  ) {
+                    postDrainFailure =
+                      "The latest provider version is incompatible with this T3 Code release. Review provider settings.";
+                    return DRAIN_SKIPPED_RESULT;
+                  }
+                }
+                yield* setRunningMessage(`Running ${describeCommand(command)}`);
+                return yield* runMaintenanceCommand(command, setRunningMessage);
+              }),
             );
             const finishedAt = yield* nowIso;
+            if (postDrainFailure !== null) {
+              return yield* finish(
+                makeUpdateState({
+                  status: "failed",
+                  startedAt,
+                  finishedAt,
+                  message: postDrainFailure,
+                }),
+              );
+            }
             if (result.timedOut || result.exitCode !== 0) {
               yield* Effect.logWarning("Provider update command failed", {
                 provider,

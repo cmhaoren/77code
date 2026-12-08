@@ -52,6 +52,52 @@ describe("long active tool groups", () => {
       }
     },
   );
+
+  it("keeps the previous readable thought when a newer reasoning entry only has punctuation", () => {
+    const runId = RunId.make("punctuation-thought-run");
+    const createdAt = "2026-10-12T00:00:00Z";
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        {
+          id: "work-entry-0",
+          kind: "work" as const,
+          createdAt,
+          entry: {
+            id: "work-0",
+            createdAt,
+            runId,
+            label: "Thought",
+            tone: "thinking" as const,
+            itemType: "reasoning" as const,
+            detail: "**Checking files**",
+            toolLifecycleStatus: "completed" as const,
+          },
+        },
+        {
+          id: "work-entry-1",
+          kind: "work" as const,
+          createdAt,
+          entry: {
+            id: "work-1",
+            createdAt,
+            runId,
+            label: "Thought",
+            tone: "thinking" as const,
+            itemType: "reasoning" as const,
+            detail: "**",
+            toolLifecycleStatus: "inProgress" as const,
+          },
+        },
+      ],
+      isWorking: true,
+      runningRunId: runId,
+      activeTurnStartedAt: createdAt,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const live = rows.find((row) => row.kind === "work-live");
+    expect(live?.thought?.id).toBe("work-0");
+  });
 });
 
 describe("liveWorkEntryLabel for a command execution without a command", () => {

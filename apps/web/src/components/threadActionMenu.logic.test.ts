@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import {
+  buildThreadActionMenuItems,
+  threadActionRequiresOperate,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
@@ -93,5 +97,24 @@ describe("buildThreadActionMenuItems", () => {
     expect(lockedIds).not.toContain("lock");
     expect(lockedIds.at(-1)).toBe("unlock");
     expect(lockedItems.at(-1)?.separatorBefore).toBe(true);
+  });
+
+  it("offers Markdown copy and export as read-only actions for every client", () => {
+    expect(threadActionRequiresOperate("copy-markdown")).toBe(false);
+    expect(threadActionRequiresOperate("export-markdown")).toBe(false);
+
+    const items = buildThreadActionMenuItems({ ...baseState, canOperate: false });
+    const copyItem = items.find((item) => item.id === "copy");
+    const copyMarkdown = copyItem?.children?.find((child) => child.id === "copy-markdown");
+    expect(copyMarkdown).toMatchObject({ label: "Copy Markdown", icon: "file-text" });
+    expect(copyMarkdown?.disabled).not.toBe(true);
+
+    const copyIndex = items.findIndex((item) => item.id === "copy");
+    expect(items[copyIndex + 1]).toMatchObject({
+      id: "export-markdown",
+      label: "Export Markdown",
+      icon: "download",
+    });
+    expect(items[copyIndex + 1]?.disabled).not.toBe(true);
   });
 });

@@ -21,6 +21,19 @@ function updateAnimations() {
   for (const animation of animations.values()) updateAnimation(animation);
 }
 
+function isElementInViewport(element: HTMLElement | SVGElement): boolean {
+  if (typeof window === "undefined") return false;
+  const rect = element.getBoundingClientRect();
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.bottom >= 0 &&
+    rect.top <= window.innerHeight &&
+    rect.right >= 0 &&
+    rect.left <= window.innerWidth
+  );
+}
+
 export function observeVisibleAnimation(element: HTMLElement | SVGElement | null) {
   if (element === null) return;
   element.style.setProperty("--visible-animation-state", "paused");
@@ -42,8 +55,9 @@ export function observeVisibleAnimation(element: HTMLElement | SVGElement | null
     });
   }
 
-  const animation = { element, intersecting: false };
+  const animation = { element, intersecting: isElementInViewport(element) };
   animations.set(element, animation);
+  updateAnimation(animation);
   observer.observe(element);
 
   return () => {

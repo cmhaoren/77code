@@ -30,6 +30,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import { SuppressAntigravityUsageProbe } from "./AntigravityProvider.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
@@ -777,10 +778,17 @@ export const layer = Layer.effect(
         .getInstance(instance.instanceId)
         .pipe(Effect.map((current) => current === instance));
 
-    const refreshOneSource = Effect.fn("refreshOneSource")(function* (instance: ProviderInstance) {
+    const refreshOneSource = Effect.fn("refreshOneSource")(function* (
+      instance: ProviderInstance,
+      options?: { readonly suppressUsageProbe?: boolean },
+    ) {
       const providerSource = buildSnapshotSource(instance);
+      const refreshEffect =
+        options?.suppressUsageProbe === true
+          ? providerSource.refresh.pipe(Effect.provideService(SuppressAntigravityUsageProbe, true))
+          : providerSource.refresh;
       // Enrichment can publish a newer snapshot before refresh returns its pre-enrichment probe.
-      const probe = yield* providerSource.refresh.pipe(
+      const probe = yield* refreshEffect.pipe(
         Effect.andThen(providerSource.getSnapshot),
         Effect.exit,
       );
@@ -834,7 +842,9 @@ export const layer = Layer.effect(
     // What the last full pass could see; a later manifest fetch does not reach providers by itself.
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
-    const refreshAll = Effect.fn("refreshAll")(function* () {
+    const refreshAll = Effect.fn("refreshAll")(function* (options?: {
+      readonly suppressUsageProbe?: boolean;
+    }) {
       yield* refreshHostPath;
       const claimed = yield* Ref.modify(
         refreshAllInFlightRef,
@@ -859,10 +869,14 @@ export const layer = Layer.effect(
             syncLiveSourcesAndContinue.pipe(
               Effect.andThen(Ref.get(liveSubsRef)),
               Effect.flatMap((instances) =>
-                Effect.forEach(instances.values(), (instance) => refreshOneSource(instance), {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
+                Effect.forEach(
+                  instances.values(),
+                  (instance) => refreshOneSource(instance, options),
+                  {
+                    concurrency: "unbounded",
+                    discard: true,
+                  },
+                ),
               ),
               Effect.andThen(Ref.get(providersRef)),
               Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
@@ -982,7 +996,7 @@ export const layer = Layer.effect(
       yield* Effect.forEach(
         instances.filter((instance) => !failedInstances.has(instance.instanceId)),
         (instance) =>
-          refreshOneSource(instance).pipe(
+          refreshOneSource(instance, { suppressUsageProbe: true }).pipe(
             Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause)),
           ),
         { concurrency: "unbounded", discard: true },
@@ -1249,7 +1263,11 @@ export const layer = Layer.effect(
       // A machine refresh can change this cwd's snapshot, so the scan publishes against the result.
       const refreshMachineSnapshot = input.fresh
         ? (instance.invalidateCaches ?? Effect.void).pipe(
-            Effect.andThen(refreshInstance(input.instanceId)),
+            Effect.andThen(
+              refreshInstance(input.instanceId).pipe(
+                Effect.provideService(SuppressAntigravityUsageProbe, true),
+              ),
+            ),
             Effect.andThen(Ref.get(providersRef)),
             Effect.map((current) =>
               workspaceSnapshotOf(
@@ -1383,7 +1401,7 @@ export const layer = Layer.effect(
         if ((yield* Ref.get(probedManifestUpdatedAt)) === updatedAt) return;
         // A new model usually ships with the CLI release that supports it.
         yield* latestVersions.invalidateAll;
-        yield* refreshAll();
+        yield* refreshAll({ suppressUsageProbe: true });
       }
     });
 

@@ -29,6 +29,8 @@ export type ThreadActionMenuId =
   | "copy-branch"
   | "copy-thread"
   | "copy-thread-id"
+  | "copy-markdown"
+  | "export-markdown"
   | "lock"
   | "unlock"
   | "archive"
@@ -141,6 +143,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-branch",
     "copy-thread",
     "copy-thread-id",
+    "copy-markdown",
+    "export-markdown",
     "lock",
     "unlock",
   ].includes(action);
@@ -295,8 +299,18 @@ export function buildThreadActionMenuItems(
           label: resolve(msg("Thread", { $context: "copy the thread contents" })),
           icon: "message-square",
         },
+        {
+          id: "copy-markdown",
+          label: resolve(msg("Copy Markdown")),
+          icon: "file-text",
+        },
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
       ],
+    },
+    {
+      id: "export-markdown",
+      label: resolve(msg("Export Markdown")),
+      icon: "download",
     },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
     ...(state.isLocked

@@ -1,9 +1,18 @@
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
-import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
-import { type ToolActivityIcon } from "@t3tools/contracts";
+import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
+import type {
+  EnvironmentId,
+  ThreadId,
+  ToolActivityIcon,
+  TurnItemId,
+  WorktreeSetupSnapshot,
+} from "@t3tools/contracts";
 import {
+  extractLiveCommandOutputLines,
   liveThoughtLine,
+  liveThoughtPreviewLines,
+  liveWorkEntryDetailSnippet,
   resolveViewedImageAsset,
   workEntriesViewedImagePaths,
 } from "@t3tools/client-runtime/work-log/presentation";
@@ -13,12 +22,15 @@ import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { T, useGT, useMessages } from "gt-react";
-import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, use, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQuery } from "../../state/query";
 import ChatMarkdown from "../ChatMarkdown";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { Minimize2Icon, XIcon } from "lucide-react";
+import { useCommandOutputStreaming } from "./CommandOutputPanel";
+import { CheckIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
@@ -40,6 +52,7 @@ import {
   type WorkGroupViewedImage,
   type TimelineWorkEntry,
   type TimelineRow,
+  type TurnItemSource,
 } from "./timelineRowContext";
 import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
 import {
@@ -61,7 +74,11 @@ import {
   toolGroupSummaryIconName,
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
-import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import {
+  deriveLiveWorkProgress,
+  formatLiveActivityMetaNow,
+  formatWorkingTimerNow,
+} from "./TimelineWorkGroupRows.logic";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -439,6 +456,44 @@ function CompactingLabel({ createdAt }: { createdAt: string | null }) {
   );
 }
 
+function LiveActivityMeta({
+  startIso,
+  live,
+  totalToolCount = 0,
+  completedToolCount = 0,
+  awaitingNextStep = false,
+}: {
+  startIso: string | null;
+  live: boolean;
+  totalToolCount?: number;
+  completedToolCount?: number;
+  awaitingNextStep?: boolean;
+}) {
+  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const { getLastActivityAtMs } = use(TimelineRowActivityCtx);
+  const m = useMessages();
+  if (!live) return null;
+  return (
+    <span
+      ref={tickTextContent(
+        (nowMs) =>
+          formatLiveActivityMetaNow({
+            startIso,
+            environmentId: activeThreadEnvironmentId,
+            nowMs,
+            lastActivityAtMs: getLastActivityAtMs?.() ?? null,
+            totalToolCount,
+            completedToolCount,
+            awaitingNextStep,
+            resolve: m,
+          }),
+        live,
+      )}
+      className="font-mono text-2xs whitespace-nowrap text-muted-foreground/80 tabular-nums"
+    />
+  );
+}
+
 export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "thinking" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
@@ -459,6 +514,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       iconName="brain"
       active={live}
       shimmer={live}
+      meta={<LiveActivityMeta startIso={row.createdAt} live={live} />}
     />
   );
   const { groupId } = row;
@@ -477,38 +533,70 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
 
 function LiveActivityRow({
   label,
+  detail,
   iconName,
   toolIcon,
   failed = false,
   active = false,
   shimmer = false,
+  meta,
 }: {
   label: ReactNode;
+  detail?: string | null | undefined;
   iconName?: WorkEntryIconName;
   toolIcon?: ToolActivityIcon | undefined;
   failed?: boolean;
   active?: boolean;
   shimmer?: boolean;
+  meta?: ReactNode;
 }) {
   const animated = active && !failed;
   const showShimmer = animated && shimmer;
   return (
     <div
       ref={animated ? observeVisibleAnimation : undefined}
-      className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed"
+      className="flex h-7 w-full min-w-0 items-center gap-2 overflow-hidden"
     >
-      <LiveActivityContent
-        label={label}
-        iconName={iconName}
-        toolIcon={toolIcon}
-        failed={failed}
-        announceFailure={failed}
-        active={animated && !shimmer}
-      />
-      {showShimmer ? (
-        <ActivityShimmerOverlay>
-          <LiveActivityContent label={label} iconName={iconName} toolIcon={toolIcon} highlighted />
-        </ActivityShimmerOverlay>
+      <div
+        className={cn(
+          "relative h-7 w-fit min-w-0 overflow-hidden rounded-md text-sm leading-relaxed",
+          detail ? "max-w-[60%] shrink-0" : "max-w-full",
+        )}
+      >
+        <LiveActivityContent
+          label={label}
+          iconName={iconName}
+          toolIcon={toolIcon}
+          failed={failed}
+          announceFailure={failed}
+          active={animated && !shimmer}
+        />
+        {showShimmer ? (
+          <ActivityShimmerOverlay>
+            <LiveActivityContent
+              label={label}
+              iconName={iconName}
+              toolIcon={toolIcon}
+              highlighted
+            />
+          </ActivityShimmerOverlay>
+        ) : null}
+      </div>
+      {detail ? (
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground/75">
+          {detail}
+        </span>
+      ) : null}
+      {animated || meta ? (
+        <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 pl-2">
+          {animated ? (
+            <span
+              aria-hidden="true"
+              className="live-activity-dot inline-block size-1.5 shrink-0 rounded-full bg-primary"
+            />
+          ) : null}
+          {meta}
+        </span>
       ) : null}
     </div>
   );
@@ -580,6 +668,68 @@ function LiveActivityContent({
   );
 }
 
+function keyedPreviewLines(lines: ReadonlyArray<string>): ReadonlyArray<{
+  readonly key: string;
+  readonly text: string;
+  readonly distanceFromLatest: number;
+}> {
+  const seen = new Map<string, number>();
+  return lines.map((text, position) => {
+    const count = seen.get(text) ?? 0;
+    seen.set(text, count + 1);
+    return {
+      key: count === 0 ? text : `${text}\u0000${count}`,
+      text,
+      distanceFromLatest: lines.length - 1 - position,
+    };
+  });
+}
+
+function StreamingCommandActivityRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly itemId: TurnItemId;
+  readonly source?: TurnItemSource["commandOutput"] | undefined;
+  readonly fallbackDetail: string | null;
+  readonly label: ReactNode;
+  readonly iconName: WorkEntryIconName;
+  readonly toolIcon?: ToolActivityIcon | undefined;
+  readonly failed: boolean;
+  readonly active: boolean;
+  readonly shimmer: boolean;
+  readonly meta: ReactNode;
+}) {
+  const { recordLiveActivity } = use(TimelineRowActivityCtx);
+  const input = { threadId: props.threadId, itemId: props.itemId };
+  const { data } = useEnvironmentQuery<CommandOutputView, unknown>(
+    props.source
+      ? props.source(input)
+      : orchestrationEnvironment.v2.commandOutput({ environmentId: props.environmentId, input }),
+  );
+  const text = data?.output.text ?? "";
+  const latestOutputLine = extractLiveCommandOutputLines(text, 1)[0] ?? null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bumps the quiet-timer ref when live command stdout/stderr arrives without re-rendering
+  useEffect(() => {
+    if (text.length > 0) {
+      recordLiveActivity?.();
+    }
+  }, [text.length, recordLiveActivity]);
+
+  return (
+    <LiveActivityRow
+      label={props.label}
+      detail={latestOutputLine ? `▸ ${latestOutputLine}` : props.fallbackDetail}
+      iconName={props.iconName}
+      toolIcon={props.toolIcon}
+      failed={props.failed}
+      active={props.active}
+      shimmer={props.shimmer}
+      meta={props.meta}
+    />
+  );
+}
+
 export function LiveWorkEntryTimelineRow({
   row,
 }: {
@@ -589,6 +739,7 @@ export function LiveWorkEntryTimelineRow({
   const gt = useGT();
   const m = useMessages();
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
+  const environmentStreamsCommandOutput = useCommandOutputStreaming(ctx.activeThreadEnvironmentId);
   const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m);
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
@@ -597,19 +748,92 @@ export function LiveWorkEntryTimelineRow({
     item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
 
-  const failed = workEntryDisplayIndicatesToolFailure(row.entry);
-  const thoughtLine =
+  const awaitingNextStep = row.awaitingNextStep === true;
+  const failed = !awaitingNextStep && workEntryDisplayIndicatesToolFailure(row.entry);
+  const progress = deriveLiveWorkProgress({
+    groupedEntries: row.groupedEntries,
+    activeEntry: row.entry,
+    fallbackCreatedAt: row.createdAt,
+    awaitingNextStep,
+  });
+  const miniTrailEntries = row.expanded ? [] : progress.recentCompletedEntries;
+  const isActivelyThinking =
+    !row.expanded &&
+    row.active &&
+    !awaitingNextStep &&
+    row.thought !== undefined &&
+    row.entry === row.thought;
+  const thoughtLines =
     row.thought && !row.expanded
-      ? liveThoughtLine((row.thought.detail ?? "").slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH))
-      : "";
-  const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
+      ? isActivelyThinking
+        ? liveThoughtPreviewLines(row.thought.detail ?? "", 2)
+        : (() => {
+            const single = liveThoughtLine(row.thought.detail ?? "");
+            return single ? [single] : [];
+          })()
+      : [];
+  const thoughtLine = thoughtLines.at(-1) ?? "";
+  const thoughtIsStatus = thoughtLines.length > 0 && row.entry === row.thought;
+  const liveDetail =
+    !awaitingNextStep && row.entry.itemType !== "reasoning" && !threadLabel
+      ? liveWorkEntryDetailSnippet(row.entry, label, ctx.workspaceRoot)
+      : null;
+  const canStreamCommandTail =
+    !row.expanded &&
+    row.active &&
+    !awaitingNextStep &&
+    !failed &&
+    row.entry.projectedItem !== undefined &&
+    row.entry.projectedItem.item.type === "command_execution" &&
+    (environmentStreamsCommandOutput || ctx.turnItemSource?.commandOutput !== undefined);
+  const hasStackedLines = miniTrailEntries.length > 0 || thoughtLines.length > 0;
+  const activityLabel = awaitingNextStep ? (
+    gt("Thinking")
+  ) : thoughtIsStatus ? (
+    row.active ? (
+      gt("Thinking")
+    ) : (
+      gt("Thought")
+    )
+  ) : row.entry.itemType === "reasoning" ? (
+    <ChatMarkdown
+      inline
+      text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
+      cwd={ctx.markdownCwd}
+      parseRawHtml={false}
+      extensions={
+        row.active ? thoughtPreviewMarkdown(gt("Thinking")) : thoughtPreviewMarkdown(gt("Thought"))
+      }
+    />
+  ) : threadLabel ? (
+    <ThreadReadLabel
+      label={threadLabel}
+      environmentId={ctx.activeThreadEnvironmentId}
+      linked={false}
+    />
+  ) : (
+    label
+  );
+  const activityIconName = awaitingNextStep ? "brain" : workEntryIconName(row.entry);
+  const activityToolIcon = awaitingNextStep
+    ? undefined
+    : (row.entry.toolIcon ?? row.entry.toolSource?.icon);
+  const activityMeta = (
+    <LiveActivityMeta
+      startIso={progress.stepStartedAt}
+      live={row.active && !failed}
+      totalToolCount={progress.totalToolCount}
+      completedToolCount={progress.completedToolCount}
+      awaitingNextStep={awaitingNextStep}
+    />
+  );
 
   return (
     <button
       type="button"
       className={cn(
         "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-        thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
+        hasStackedLines ? "flex-col items-start" : "h-7 items-center",
       )}
       aria-label={
         failed
@@ -621,67 +845,115 @@ export function LiveWorkEntryTimelineRow({
       aria-expanded={row.expanded}
       onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
     >
-      {thoughtLine ? (
-        <WorkLogRow
-          icon={
-            <span className="flex size-4 items-center justify-center text-icon-muted">
-              <ToolActivityIconView
-                icon={undefined}
-                fallbackName="brain"
-                className="block size-4 shrink-0 stroke-2"
-                muted
-              />
-            </span>
-          }
-          label={
-            <span className="line-clamp-4">
-              <ChatMarkdown
-                inline
-                text={thoughtLine}
-                cwd={ctx.markdownCwd}
-                parseRawHtml={false}
-                extensions={thoughtPreviewMarkdown(gt("Thought"))}
-              />
-            </span>
-          }
-          wrapLabel
-        />
-      ) : null}
-      <LiveActivityRow
-        label={
-          thoughtIsStatus ? (
-            row.active ? (
-              gt("Thinking")
-            ) : (
-              gt("Thought")
-            )
-          ) : row.entry.itemType === "reasoning" ? (
-            <ChatMarkdown
-              inline
-              text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
-              cwd={ctx.markdownCwd}
-              parseRawHtml={false}
-              extensions={
-                row.active
-                  ? thoughtPreviewMarkdown(gt("Thinking"))
-                  : thoughtPreviewMarkdown(gt("Thought"))
+      {miniTrailEntries.map((completedEntry) => {
+        const entryFailed = workEntryDisplayIndicatesToolFailure(completedEntry);
+        const completedLabel = liveWorkEntryLabel(completedEntry, ctx.workspaceRoot, false, m);
+        const completedDetail = liveWorkEntryDetailSnippet(
+          completedEntry,
+          completedLabel,
+          ctx.workspaceRoot,
+        );
+        return (
+          <div key={completedEntry.id} className="h-7 w-full min-w-0 overflow-hidden opacity-65">
+            <WorkLogRow
+              icon={
+                <span
+                  className={cn(
+                    "flex size-3.5 items-center justify-center",
+                    entryFailed ? failedToolIconClassName : "text-success/80",
+                  )}
+                >
+                  {entryFailed ? (
+                    <XIcon className="size-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <CheckIcon className="size-3 shrink-0" aria-hidden="true" />
+                  )}
+                </span>
+              }
+              label={
+                <span className="flex min-w-0 items-baseline gap-1.5 text-xs">
+                  <span className={cn("truncate", completedDetail ? "max-w-[65%] shrink-0" : "")}>
+                    {completedLabel}
+                  </span>
+                  {completedDetail ? (
+                    <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground/75">
+                      {completedDetail}
+                    </span>
+                  ) : null}
+                </span>
               }
             />
-          ) : threadLabel ? (
-            <ThreadReadLabel
-              label={threadLabel}
-              environmentId={ctx.activeThreadEnvironmentId}
-              linked={false}
-            />
-          ) : (
-            label
-          )
-        }
-        iconName={workEntryIconName(row.entry)}
-        toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
-        failed={failed}
-        active={row.active}
-      />
+          </div>
+        );
+      })}
+      {thoughtLines.length > 0 ? (
+        // Fixed 2-line slot height prevents vertical layout shift across 1->2 line growth and thinking<->tool transitions.
+        <div className="flex h-10 w-full min-w-0 items-center overflow-hidden">
+          <WorkLogRow
+            wrapLabel
+            icon={
+              <span className="flex size-4 items-center justify-center text-icon-muted">
+                <ToolActivityIconView
+                  icon={undefined}
+                  fallbackName="brain"
+                  className="block size-4 shrink-0 stroke-2"
+                  muted
+                />
+              </span>
+            }
+            label={
+              <span className="flex min-w-0 flex-col text-xs leading-5">
+                {keyedPreviewLines(thoughtLines).map((line) => (
+                  <span
+                    key={line.key}
+                    className={cn(
+                      "block h-5 truncate leading-5",
+                      line.distanceFromLatest > 0
+                        ? "text-muted-foreground/65"
+                        : "text-foreground/85",
+                    )}
+                  >
+                    <ChatMarkdown
+                      inline
+                      text={line.text}
+                      cwd={ctx.markdownCwd}
+                      parseRawHtml={false}
+                      extensions={thoughtPreviewMarkdown(gt("Thought"))}
+                    />
+                  </span>
+                ))}
+              </span>
+            }
+          />
+        </div>
+      ) : null}
+      {canStreamCommandTail && row.entry.projectedItem ? (
+        <StreamingCommandActivityRow
+          environmentId={ctx.activeThreadEnvironmentId}
+          threadId={row.entry.projectedItem.sourceThreadId}
+          itemId={row.entry.projectedItem.sourceItemId}
+          source={ctx.turnItemSource?.commandOutput}
+          fallbackDetail={liveDetail}
+          label={activityLabel}
+          iconName={activityIconName}
+          toolIcon={activityToolIcon}
+          failed={failed}
+          active={row.active}
+          shimmer={row.active && !failed}
+          meta={activityMeta}
+        />
+      ) : (
+        <LiveActivityRow
+          label={activityLabel}
+          detail={liveDetail}
+          iconName={activityIconName}
+          toolIcon={activityToolIcon}
+          failed={failed}
+          active={row.active}
+          shimmer={row.active && !failed}
+          meta={activityMeta}
+        />
+      )}
     </button>
   );
 }

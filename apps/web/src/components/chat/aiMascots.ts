@@ -4,8 +4,12 @@ import geminiMascotUrl from "~/assets/ai-mascots/gemini.webp";
 import glmMascotUrl from "~/assets/ai-mascots/glm.webp";
 import gptMascotUrl from "~/assets/ai-mascots/gpt.webp";
 import grokMascotUrl from "~/assets/ai-mascots/grok.webp";
+import hunyuanMascotUrl from "~/assets/ai-mascots/hunyuan.webp";
 import kimiMascotUrl from "~/assets/ai-mascots/kimi.webp";
+import minimaxMascotUrl from "~/assets/ai-mascots/minimax.webp";
 import qwenMascotUrl from "~/assets/ai-mascots/qwen.webp";
+import seedMascotUrl from "~/assets/ai-mascots/seed.webp";
+import stepfunMascotUrl from "~/assets/ai-mascots/stepfun.webp";
 
 export type AiMascotId =
   | "gpt"
@@ -15,7 +19,11 @@ export type AiMascotId =
   | "deepseek"
   | "glm"
   | "qwen"
-  | "kimi";
+  | "kimi"
+  | "minimax"
+  | "stepfun"
+  | "hunyuan"
+  | "seed";
 
 export interface AiMascotEntry {
   readonly id: AiMascotId;
@@ -84,6 +92,34 @@ export const AI_MASCOTS: readonly AiMascotEntry[] = [
     accent: "#c084fc",
     accentSoft: "#f5d0fe",
   },
+  {
+    id: "minimax",
+    name: "MiniMax",
+    src: minimaxMascotUrl,
+    accent: "#fb7185",
+    accentSoft: "#ffe4e6",
+  },
+  {
+    id: "stepfun",
+    name: "StepFun",
+    src: stepfunMascotUrl,
+    accent: "#0ea5e9",
+    accentSoft: "#e0f2fe",
+  },
+  {
+    id: "hunyuan",
+    name: "HY",
+    src: hunyuanMascotUrl,
+    accent: "#ef4444",
+    accentSoft: "#fee2e2",
+  },
+  {
+    id: "seed",
+    name: "Seed",
+    src: seedMascotUrl,
+    accent: "#7c3aed",
+    accentSoft: "#ede9fe",
+  },
 ];
 
 const MASCOT_BY_ID: Readonly<Record<AiMascotId, AiMascotEntry>> = Object.fromEntries(
@@ -95,6 +131,19 @@ const MODEL_VENDOR_PATTERNS: ReadonlyArray<readonly [AiMascotId, RegExp]> = [
   ["deepseek", /\b(?:deepseek|deep-seek)\b/i],
   ["gemini", /\b(?:gemini|gemma|neon)\b|(?:^|\/)google\//i],
   ["grok", /\b(?:grok|xai|x-ai)\b/i],
+  ["minimax", /\b(?:minimax|mini-max|abab\d*)\b/i],
+  [
+    "stepfun",
+    /\b(?:stepfun|step-fun)\b|(?:^|[\s/_.-])step[\s._-]?(?:\d|r\d)[a-z0-9.]*(?:$|[\s/_.-])/i,
+  ],
+  [
+    "hunyuan",
+    /\b(?:hunyuan|tencent-hunyuan)\b|(?:^|[\s/_.-])hy[\s._-]?(?:\d|mt\d|t\d|a\d)[a-z0-9.]*(?:$|[\s/_.-])/i,
+  ],
+  [
+    "seed",
+    /\b(?:doubao|bytedance-seed)\b|^seed$|(?:^|[\s/_.-])seed(?:[\s._-]+(?:\d[a-z0-9.]*|code|oss|thinking|pro|flash|lite|vision)|\d[a-z0-9.]*)(?:$|[\s/_.-])/i,
+  ],
   ["glm", /\b(?:glm\d*|chatglm\d*|zhipu|bigmodel|z-ai)\b/i],
   ["qwen", /\b(?:qwen\d*|qwq\d*|tongyi|dashscope)\b/i],
   ["kimi", /\b(?:kimi|moonshot)\b/i],

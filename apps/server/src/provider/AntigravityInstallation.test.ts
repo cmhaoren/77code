@@ -1667,4 +1667,82 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         }
       }),
   );
+
+  it.effect(
+    "prefers a compatible PATH agy over the managed runtime and falls back when it is incompatible",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-path-" });
+        const executableFor = (directory: string) =>
+          path.join(directory, hostPlatform === "win32" ? "agy.exe" : "agy");
+        const compatibleDirectory = path.join(baseDir, "compatible");
+        const incompatibleDirectory = path.join(baseDir, "incompatible");
+        yield* fs.makeDirectory(compatibleDirectory, { recursive: true });
+        yield* fs.makeDirectory(incompatibleDirectory, { recursive: true });
+        const compatible = executableFor(compatibleDirectory);
+        const incompatible = executableFor(incompatibleDirectory);
+        yield* fs.writeFileString(compatible, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        yield* fs.writeFileString(incompatible, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+        const probes: string[] = [];
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (!ChildProcess.isStandardCommand(command)) {
+              return yield* Effect.die("unexpected command");
+            }
+            const args = command.args.map(String);
+            const executable = String(command.command).toLowerCase();
+            probes.push(`${executable} ${args.join(" ")}`);
+            const version = executable.includes("incompatible") ? "1.5.0" : "1.5.18";
+            const isVersion = args[0] === "--version";
+            const isAcpHelp = args[0] === "acp" && args[1] === "--help";
+            const stdout = isVersion ? `${version}\n` : "usage\n";
+            const code = isVersion || isAcpHelp ? 0 : 1;
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(4242),
+              stdin: Sink.drain,
+              stdout: Stream.fromIterable([new TextEncoder().encode(stdout)]),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            });
+          }),
+        );
+        const { installation } = yield* makeHarness({
+          baseDir,
+          previous: true,
+          spawner,
+        });
+
+        const expectPathExecutable = (
+          executable: AntigravityInstallation.AntigravityExecutable,
+        ) => {
+          expect(executable.source).toBe("path");
+          expect(executable.version).toBe("1.5.18");
+          expect(path.dirname(executable.executablePath)).toBe(compatibleDirectory);
+          expect(path.basename(executable.executablePath).toLowerCase()).toBe(
+            path.basename(compatible).toLowerCase(),
+          );
+        };
+        expectPathExecutable(yield* installation.resolve(undefined, { PATH: compatibleDirectory }));
+        // Repeated resolution reuses the fingerprinted probe cache.
+        expectPathExecutable(yield* installation.resolve(undefined, { PATH: compatibleDirectory }));
+        expect(probes.map((probe) => probe.split(" ").slice(1).join(" "))).toEqual([
+          "--version",
+          "acp --help",
+        ]);
+
+        // A PATH CLI older than the ACP model-access release falls back to the managed runtime.
+        expect(
+          yield* installation.resolve(undefined, { PATH: incompatibleDirectory }),
+        ).toMatchObject({ source: "managed", version: previousVersion });
+      }),
+  );
 });

@@ -165,6 +165,71 @@ export const ServerManageSkillsResult = Schema.Struct({
 });
 export type ServerManageSkillsResult = typeof ServerManageSkillsResult.Type;
 
+export const SkillRiskLevel = Schema.Literals(["low", "medium", "high"]);
+export type SkillRiskLevel = typeof SkillRiskLevel.Type;
+
+export const SkillRiskCategory = Schema.Literals([
+  "shell_command",
+  "script_file",
+  "hook",
+  "secret_env",
+  "network_url",
+  "file_write",
+]);
+export type SkillRiskCategory = typeof SkillRiskCategory.Type;
+
+export const SkillRiskFinding = Schema.Struct({
+  category: SkillRiskCategory,
+  severity: SkillRiskLevel,
+  summary: Schema.String,
+  detail: Schema.String,
+  filePath: Schema.String,
+  line: Schema.optional(NonNegativeInt),
+});
+export type SkillRiskFinding = typeof SkillRiskFinding.Type;
+
+export const SkillInspectedFile = Schema.Struct({
+  relativePath: Schema.String,
+  sizeBytes: NonNegativeInt,
+  estimatedTokens: NonNegativeInt,
+  isBinary: Schema.Boolean,
+  truncated: Schema.Boolean,
+  language: Schema.optional(Schema.String),
+  content: Schema.optional(Schema.String),
+});
+export type SkillInspectedFile = typeof SkillInspectedFile.Type;
+
+export const ServerInspectSkillInput = Schema.Struct({
+  skillName: TrimmedNonEmptyString,
+  skillPath: TrimmedNonEmptyString,
+});
+export type ServerInspectSkillInput = typeof ServerInspectSkillInput.Type;
+
+export const ServerInspectSkillResult = Schema.Struct({
+  skillName: Schema.String,
+  resolvedDir: Schema.String,
+  entryFile: Schema.String,
+  entryMarkdown: Schema.String,
+  entryEstimatedTokens: NonNegativeInt,
+  totalEstimatedTokens: NonNegativeInt,
+  totalBytes: NonNegativeInt,
+  fileCount: NonNegativeInt,
+  scanTruncated: Schema.optional(Schema.Boolean),
+  skippedFileCount: Schema.optional(NonNegativeInt),
+  riskLevel: SkillRiskLevel,
+  riskSummary: Schema.Struct({
+    shellCommands: NonNegativeInt,
+    scriptFiles: NonNegativeInt,
+    hooks: NonNegativeInt,
+    secretEnvRefs: NonNegativeInt,
+    networkUrls: NonNegativeInt,
+    fileWrites: NonNegativeInt,
+  }),
+  findings: Schema.Array(SkillRiskFinding),
+  files: Schema.Array(SkillInspectedFile),
+});
+export type ServerInspectSkillResult = typeof ServerInspectSkillResult.Type;
+
 export class SkillsOverviewError extends Schema.TaggedError<SkillsOverviewError>()(
   "SkillsOverviewError",
   {

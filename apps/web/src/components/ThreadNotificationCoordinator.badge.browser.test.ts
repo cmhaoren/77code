@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   sound: vi.fn(),
   badge: vi.fn(),
+  taskbarIcon: vi.fn(),
   settingsListeners: new Set<() => void>(),
 }));
 vi.mock(import("./ui/toast"), async (original) => {
@@ -82,6 +83,7 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   playNotificationSound: state.sound,
   unlockNotificationAudio: vi.fn(),
   setNotificationBadge: state.badge,
+  setDesktopTaskbarIcon: state.taskbarIcon,
 }));
 
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
@@ -452,4 +454,60 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   state.inApp = false;
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
+});
+
+it("updates desktop taskbar icon on background completion and pending attention even when notificationMode is off", async () => {
+  await using app = setup();
+  state.mode = "off";
+  state.inApp = false;
+  let clearListener: (() => void) | undefined;
+  using _bridge = stubGlobal("desktopBridge", {
+    getClientPlatform: () => "win32",
+    setTaskbarIcon: vi.fn(async () => undefined),
+    onNotificationBadgeClear: (listener: () => void) => {
+      clearListener = listener;
+      return () => {
+        clearListener = undefined;
+      };
+    },
+  });
+  app.start();
+
+  // Background completion switches icon to "completed" even with notifications off.
+  state.shells.set(
+    "one",
+    shell({
+      latestTurn: {
+        turnId: "turn-1",
+        state: "completed",
+        completedAt: "2026-09-13T07:01:00.000Z",
+      },
+    }),
+  );
+  expect(state.taskbarIcon).toHaveBeenLastCalledWith("completed");
+
+  // Pending approval escalates icon to "attention".
+  state.shells.set(
+    "two",
+    shell({
+      hasPendingApprovals: true,
+      pendingRequestId: "req-1",
+    }),
+  );
+  expect(state.taskbarIcon).toHaveBeenLastCalledWith("attention");
+
+  // Focusing window clears taskbar icon back to "idle".
+  focused = true;
+  clearListener?.();
+  window.dispatchEvent(new Event("focus"));
+  expect(state.taskbarIcon).toHaveBeenLastCalledWith("idle");
+
+  // Blurring window while approval is still unresolved restores "attention".
+  focused = false;
+  window.dispatchEvent(new Event("blur"));
+  expect(state.taskbarIcon).toHaveBeenLastCalledWith("attention");
+
+  // Resolving the approval clears icon back to "idle".
+  state.shells.set("two", shell({ hasPendingApprovals: false }));
+  expect(state.taskbarIcon).toHaveBeenLastCalledWith("idle");
 });

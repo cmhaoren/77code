@@ -29,6 +29,19 @@ const state = vi.hoisted(() => ({
   >(),
 }));
 
+const markdownExport = vi.hoisted(() => ({
+  exportOrCopyThreadMarkdown:
+    vi.fn<
+      (input: {
+        readonly mode: "copy" | "export";
+        readonly threadId: string;
+        readonly threadTitle: string;
+        readonly projectName?: string | null;
+        readonly getThreadProjection: (request: { readonly threadId: string }) => Promise<unknown>;
+      }) => Promise<unknown>
+    >(),
+}));
+
 function recordEffect(action: string) {
   state.effects.push(action);
   state.completed.resolve();
@@ -59,10 +72,14 @@ vi.mock("../state/entities", () => ({
     runtime: null,
     latestRun: null,
   }),
-  useProjects: () => [{ id: "project", environmentId: "secondary" }],
+  useProjects: () => [{ id: "project", environmentId: "secondary", title: "Project" }],
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+vi.mock("../state/orchestration", () => ({
+  orchestrationEnvironment: { getThreadProjection: { label: "get-thread-projection" } },
+}));
+vi.mock("../lib/threadMarkdownExport", () => markdownExport);
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: () => async () => {
     recordEffect("metadata");
@@ -89,10 +106,14 @@ vi.mock("../sidebarProjectGrouping", () => ({
   buildPhysicalToLogicalProjectKeyMap: () => new Map(),
 }));
 vi.mock("../uiStateStore", () => ({
-  useUiStateStore: (select: (store: unknown) => unknown) =>
-    select({
-      markThreadUnread: () => recordEffect("mark-unread"),
-    }),
+  isThreadLocked: () => false,
+  useUiStateStore: Object.assign(
+    (select: (store: unknown) => unknown) =>
+      select({
+        markThreadUnread: () => recordEffect("mark-unread"),
+      }),
+    { getState: () => ({}) },
+  ),
 }));
 vi.mock("../components/ui/toast", () => ({
   stackedThreadToast: (toast: unknown) => toast,
@@ -163,6 +184,7 @@ beforeEach(() => {
   state.effects = [];
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
+  markdownExport.exportOrCopyThreadMarkdown.mockReset();
 });
 
 describe("thread menu permissions", () => {
@@ -192,5 +214,34 @@ describe("thread menu permissions", () => {
     expect(items[0]?.disabled).not.toBe(true);
     expect(state.effects).toEqual(["find"]);
     expect(onFind).toHaveBeenCalledExactlyOnceWith(target);
+  });
+});
+
+describe("thread markdown actions", () => {
+  it.each([
+    ["copy-markdown", "copy"],
+    ["export-markdown", "export"],
+  ] as const)("%s loads the whole projection and runs the export helper", async (action, mode) => {
+    const finished = deferred<void>();
+    state.show.mockResolvedValue(action);
+    markdownExport.exportOrCopyThreadMarkdown.mockImplementationOnce(async (input) => {
+      await input.getThreadProjection({ threadId: input.threadId });
+      recordEffect(mode);
+      finished.resolve();
+      return { markdown: "", messageCount: 0, hasIncompleteHistory: false };
+    });
+
+    createMenu().openMenu(position);
+    await finished.promise;
+
+    expect(markdownExport.exportOrCopyThreadMarkdown).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mode,
+        threadId: target.threadId,
+        threadTitle: "Thread",
+        projectName: "Project",
+      }),
+    );
+    expect(state.effects).toEqual(["metadata", mode]);
   });
 });

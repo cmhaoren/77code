@@ -41,16 +41,49 @@ export function useLinkedIssueDetail(
   ).data;
 }
 
-const emptySidebarIssueState = Atom.make<IssueState | null>(null);
+export interface SidebarLinkedIssueSummary {
+  readonly state: IssueState | null;
+  readonly visibleLinks: ReadonlyArray<ThreadIssueLink>;
+}
 
-export function useSidebarLinkedIssueState(
+/**
+ * Keeps only open (or not-yet-resolved) linked issues for sidebar badges so closed issues
+ * do not inflate the count or leave a stale badge once every linked issue is closed.
+ */
+export function summarizeSidebarLinkedIssues(
+  links: ReadonlyArray<ThreadIssueLink>,
+  states: ReadonlyArray<IssueState | undefined>,
+): SidebarLinkedIssueSummary {
+  const visibleLinks: ThreadIssueLink[] = [];
+  let openState: IssueState | null = null;
+  for (let index = 0; index < links.length; index += 1) {
+    const link = links[index]!;
+    const state = states[index];
+    if (state === undefined) {
+      visibleLinks.push(link);
+    } else if (state.category === "open") {
+      visibleLinks.push(link);
+      openState ??= state;
+    }
+  }
+  return { state: openState, visibleLinks };
+}
+
+const emptySidebarIssueSummary = Atom.make<SidebarLinkedIssueSummary>({
+  state: null,
+  visibleLinks: [],
+});
+
+export function useSidebarLinkedIssueSummary(
   environmentId: EnvironmentId,
   links: ReadonlyArray<ThreadIssueLink> | undefined,
-) {
+  enabled: boolean,
+): SidebarLinkedIssueSummary {
   const configs = useServerConfigs();
+  const issuesSupported = configs.get(environmentId)?.environment.capabilities.issues === true;
   const aggregate =
-    links?.length && configs.get(environmentId)?.environment.capabilities.issues === true
-      ? Atom.make((get): IssueState | null => {
+    enabled && links?.length && issuesSupported
+      ? Atom.make((get): SidebarLinkedIssueSummary => {
           const states = links.map(
             (link) =>
               selectEnvironmentQueryData(
@@ -62,17 +95,14 @@ export function useSidebarLinkedIssueState(
                 ),
               )?.state,
           );
-          const open = states.find((state) => state?.category === "open");
-          if (open !== undefined) return open;
-          if (states.includes(undefined)) return null;
-          return (
-            states.find((state) => state?.closeReason && state.closeReason !== "completed") ??
-            states[0] ??
-            null
-          );
+          return summarizeSidebarLinkedIssues(links, states);
         })
-      : emptySidebarIssueState;
-  return useAtomValue(aggregate);
+      : emptySidebarIssueSummary;
+  const live = useAtomValue(aggregate);
+  if (!enabled || !issuesSupported) {
+    return { state: null, visibleLinks: links ?? [] };
+  }
+  return live;
 }
 
 const mergedIssueLists = createMergedIssueListAtoms(issueEnvironment, formatEnvironmentQueryError);

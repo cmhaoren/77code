@@ -102,3 +102,58 @@ describe("playNotificationSound", () => {
     expect(audio.started).toBe(1);
   });
 });
+
+describe("setDesktopTaskbarIcon", () => {
+  it("renders cached colored 77 PNG data URLs on Windows, deduplicates repeats, and clears on idle", async () => {
+    const setTaskbarIcon = vi.fn(async () => undefined);
+    const fill = vi.fn();
+    const stroke = vi.fn();
+    const toDataURL = vi.fn(() => "data:image/png;base64,aGVsbG8=");
+    vi.stubGlobal("document", {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fillStyle: "",
+          strokeStyle: "",
+          lineWidth: 0,
+          beginPath: vi.fn(),
+          roundRect: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          closePath: vi.fn(),
+          fill,
+          stroke,
+        }),
+        toDataURL,
+      }),
+    });
+    vi.stubGlobal("window", {
+      desktopBridge: {
+        getClientPlatform: () => "win32",
+        setTaskbarIcon,
+      },
+    });
+
+    const { setDesktopTaskbarIcon } = await import("./threadNotifications");
+    setDesktopTaskbarIcon("completed");
+    setDesktopTaskbarIcon("completed");
+    expect(setTaskbarIcon).toHaveBeenCalledTimes(1);
+    expect(setTaskbarIcon).toHaveBeenLastCalledWith({
+      state: "completed",
+      image: "data:image/png;base64,aGVsbG8=",
+    });
+
+    setDesktopTaskbarIcon("attention");
+    expect(setTaskbarIcon).toHaveBeenCalledTimes(2);
+    expect(setTaskbarIcon).toHaveBeenLastCalledWith({
+      state: "attention",
+      image: "data:image/png;base64,aGVsbG8=",
+    });
+
+    setDesktopTaskbarIcon("idle");
+    expect(setTaskbarIcon).toHaveBeenCalledTimes(3);
+    expect(setTaskbarIcon).toHaveBeenLastCalledWith({ state: "idle", image: null });
+    expect(toDataURL).toHaveBeenCalledTimes(2);
+  });
+});

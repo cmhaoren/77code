@@ -1,4 +1,4 @@
-import { MessageId, ProviderDriverKind, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProviderDriverKind, ThreadId, TurnItemId } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import { assert, describe, expect, it, vi } from "vite-plus/test";
@@ -222,4 +222,65 @@ it("scans each streamed line once while a long code fence is still open", () => 
   }
   text += "```\n";
   assert.equal(shown(filter.filter(snapshot("m", text, true), lineCount * 400)), text);
+});
+
+it("streams reasoning on a fixed cadence without blocking on paragraph breaks", () => {
+  const reasoningSnapshot = (text: string, streaming: boolean) =>
+    ({
+      type: "turn_item.updated",
+      driver: ProviderDriverKind.make("codex"),
+      turnItem: {
+        id: TurnItemId.make("r1"),
+        threadId: ThreadId.make("thread"),
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: streaming ? "running" : "completed",
+        title: null,
+        startedAt: createdAt,
+        completedAt: streaming ? null : createdAt,
+        updatedAt: createdAt,
+        type: "reasoning",
+        text,
+        streaming,
+      },
+    }) satisfies ProviderAdapter.ProviderAdapterV2Event;
+  const shownReasoning = (event: ProviderAdapter.ProviderAdapterV2Event | null) =>
+    event?.type === "turn_item.updated" && event.turnItem.type === "reasoning"
+      ? event.turnItem.text
+      : null;
+
+  const filter = makeAssistantStreamingFilter("paragraph", 800);
+  // First non-empty reasoning delivers immediately even without a paragraph boundary.
+  assert.equal(shownReasoning(filter.filter(reasoningSnapshot("Checking", true), 0)), "Checking");
+  // Bursts inside the 250ms throttle window are held until 250ms from the last delivery.
+  assert.equal(shownReasoning(filter.filter(reasoningSnapshot("Checking files", true), 80)), null);
+  assert.equal(
+    shownReasoning(filter.filter(reasoningSnapshot("Checking files now", true), 160)),
+    null,
+  );
+  assert.equal(filter.nextIdleFlushAt(), 250);
+  assert.deepEqual(filter.takeIdleFlushes(249).map(shownReasoning), []);
+  assert.deepEqual(filter.takeIdleFlushes(250).map(shownReasoning), ["Checking files now"]);
+  // Continuous single-paragraph streaming keeps flushing every 250ms.
+  assert.equal(
+    shownReasoning(filter.filter(reasoningSnapshot("Checking files now and next", true), 500)),
+    "Checking files now and next",
+  );
+  // Completion always delivers immediately.
+  assert.equal(
+    shownReasoning(filter.filter(reasoningSnapshot("Checking files now and next.", false), 520)),
+    "Checking files now and next.",
+  );
+
+  const turnFilter = makeAssistantStreamingFilter("turn", 800);
+  assert.equal(shownReasoning(turnFilter.filter(reasoningSnapshot("Checking", true), 0)), null);
+  assert.equal(
+    shownReasoning(turnFilter.filter(reasoningSnapshot("Checking done", false), 100)),
+    "Checking done",
+  );
 });

@@ -80,7 +80,7 @@ import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
-import { useSidebarLinkedIssueState } from "../../state/issues";
+import { useSidebarLinkedIssueSummary } from "../../state/issues";
 import { useEnvironmentQuery } from "../../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { formatRelativeTime, parseTimestampDate } from "../../timestampFormat";
@@ -1168,12 +1168,15 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         onOpenPullRequest={handlePrClick}
       />
     ) : null;
-  const firstIssue = thread.issues?.[0];
-  const issueCount = thread.issues?.length ?? 0;
-  const issueState = useSidebarLinkedIssueState(
+  const issueSummary = useSidebarLinkedIssueSummary(
     thread.environmentId,
-    leaseLiveStatus ? thread.issues : undefined,
+    thread.issues,
+    leaseLiveStatus,
   );
+  const visibleIssues = issueSummary.visibleLinks;
+  const firstIssue = visibleIssues[0];
+  const issueCount = visibleIssues.length;
+  const issueState = issueSummary.state;
   const issueStatus = issueState === null ? null : issueStatePresentation(issueState);
   const IssueIcon = issueStatus?.Icon ?? IssueGlyph.issue;
   const issueLabel =
@@ -1217,7 +1220,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       >
         <div className="-mx-1 max-h-[calc(var(--available-height)-0.5rem-2px)] overflow-y-auto overscroll-contain">
           <ThreadDetailsIssueRows
-            links={thread.issues ?? []}
+            links={visibleIssues}
             threadRef={threadRef}
             compact={false}
             mountScope="sidebar-tooltip"

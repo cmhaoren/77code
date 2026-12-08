@@ -3,6 +3,7 @@ import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import {
   useLayoutEffect,
   useState,
+  type CSSProperties,
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
@@ -26,6 +27,8 @@ export function ThreadDetailsCard({
   handle,
   contentKey,
   onContextMenu,
+  secondaryCard,
+  popoverFooter,
   children,
 }: {
   threadRef: ScopedThreadRef;
@@ -34,6 +37,10 @@ export function ThreadDetailsCard({
   /** Changes when the set of rendered items changes, so cached heights are measured again. */
   contentKey: string;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  /** Secondary glass card stacked below the details card in inline mode (e.g. project issues). */
+  secondaryCard?: ReactNode;
+  /** Compact fallback for `secondaryCard` rendered inside the popover scroll area on narrow panes. */
+  popoverFooter?: ReactNode;
   children: (density: "full" | "compact" | "essential") => ReactNode;
 }) {
   const gt = useGT();
@@ -83,7 +90,7 @@ export function ThreadDetailsCard({
       // PR lists, servers, lineage, side chats and automations scroll as they grow. Counting them
       // toward density would hide the section and workspace controls when the user asks to see more.
       const lists = element.querySelectorAll<HTMLElement>(
-        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-automations-panel], [data-thread-details-server-overflow]",
+        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-automations-panel], [data-thread-details-server-overflow], [data-thread-project-issues-panel]",
       );
       const fittingHeight =
         next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);
@@ -118,15 +125,19 @@ export function ThreadDetailsCard({
     <div
       className={cn(
         "dropdown-glass isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
+        mode === "inline" &&
+          "shrink-0 max-h-[var(--details-stack-max-height)] has-[+[data-thread-project-issues-card]]:max-h-[calc(var(--details-stack-max-height)*0.62)]",
         mode === "popover" &&
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
-      style={placement ? { maxHeight: height } : undefined}
       onContextMenu={onContextMenu}
       data-thread-details-card
     >
       <ScrollArea scrollFade className="min-h-0">
-        <div ref={setContentElement}>{children(density)}</div>
+        <div ref={setContentElement}>
+          {children(density)}
+          {mode === "popover" ? popoverFooter : null}
+        </div>
       </ScrollArea>
     </div>
   );
@@ -154,19 +165,23 @@ export function ThreadDetailsCard({
           data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
           // Skip the return transition to avoid overlapping the rising preview.
           className={cn(
-            "absolute z-20",
+            "absolute z-20 flex flex-col gap-3",
             topInset > 0 && "transition-[top] duration-150 ease-out motion-reduce:transition-none",
           )}
-          style={{
-            right: placement.right,
-            top: placement.y,
-            width: placement.width,
-            maxHeight: height,
-          }}
+          style={
+            {
+              right: placement.right,
+              top: placement.y,
+              width: placement.width,
+              maxHeight: height,
+              "--details-stack-max-height": `${height}px`,
+            } as CSSProperties
+          }
           data-density={density}
           data-thread-details-panel="inline"
         >
           {card}
+          {secondaryCard}
         </aside>
       ) : null}
       {/* Rendered in both modes: base-ui keeps a popup that unmounts mid-open

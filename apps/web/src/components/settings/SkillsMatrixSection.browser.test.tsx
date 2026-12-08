@@ -123,10 +123,53 @@ function makeOverview(): ServerGetSkillsOverviewResult {
         hasDuplicateCopies: false,
         hasContentConflict: false,
       },
+      {
+        name: "builtin-helper",
+        description: "Driver builtin skill",
+        scope: "builtin",
+        ownerGroupLabels: ["DeepSeek Harness"],
+        canonicalPath: "C:\\builtin\\builtin-helper",
+        coveredEnabledCount: NonNegativeInt.make(1),
+        expectedEnabledCount: NonNegativeInt.make(1),
+        cells: {
+          dsh: {
+            status: "declared_runtime",
+            path: "C:\\builtin\\builtin-helper\\SKILL.md",
+          },
+        },
+        locations: [
+          {
+            path: "C:\\builtin\\builtin-helper",
+            sourceDir: "C:\\builtin",
+            layer: "instance_manifest",
+            ownerLabel: "DeepSeek Harness",
+            isLink: false,
+          },
+        ],
+        hasDuplicateCopies: false,
+        hasContentConflict: false,
+      },
     ],
     diagnostics: [],
   };
 }
+
+it("offers the local inspector for disk skills but not for builtin skills", async () => {
+  state.overview = makeOverview();
+  state.manageCalls = [];
+
+  await using screen = await render(
+    <SkillsMatrixSection environmentId={EnvironmentId.make("local")} />,
+  );
+
+  expect(screen.getByRole("button", { name: "预览与安全速览" })).toBeInTheDocument();
+
+  await screen.getByRole("button", { name: /驱动内置/ }).click();
+  await expect
+    .poll(() => screen.getByRole("button", { name: "预览与安全速览" }).query())
+    .toBeNull();
+  expect(screen.getByText("builtin-helper")).toBeInTheDocument();
+});
 
 it("opens the demote-to-provider menu and cell popover without Base UI errors", async () => {
   state.overview = makeOverview();

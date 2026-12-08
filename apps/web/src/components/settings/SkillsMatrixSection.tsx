@@ -24,6 +24,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
+  FileSearchIcon,
   InfoIcon,
   LayersIcon,
   Link2Icon,
@@ -69,8 +70,10 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SkillInspectorDialog } from "./SkillInspectorDialog";
 import { DedupeConflictDialog, ImportSkillDialog, SyncSkillsDialog } from "./SkillsManagerDialogs";
 import { SettingsSection } from "./settingsLayout";
+import { canInspectLocalSkill } from "./skillInspector.logic";
 import {
   countDuplicateSkills,
   countHiddenDisabledAgentSkills,
@@ -115,6 +118,7 @@ interface SkillMatrixActions {
   readonly onPromote: (entry: SkillMatrixEntry) => void;
   readonly onDemote: (entry: SkillMatrixEntry, instance: SkillMatrixInstance) => void;
   readonly onBackup: (entry: SkillMatrixEntry) => void;
+  readonly onInspect: (entry: SkillMatrixEntry) => void;
 }
 
 function isSkillMatrixScope(value: string | undefined): value is SkillMatrixScope {
@@ -456,6 +460,33 @@ function SkillCellPopover({
   );
 }
 
+function InspectSkillTrigger({
+  entry,
+  onInspect,
+}: {
+  readonly entry: SkillMatrixEntry;
+  readonly onInspect: (entry: SkillMatrixEntry) => void;
+}) {
+  const gt = useGT();
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-micro"
+            variant="ghost"
+            aria-label={gt("预览与安全速览")}
+            onClick={() => onInspect(entry)}
+          />
+        }
+      >
+        <FileSearchIcon />
+      </TooltipTrigger>
+      <TooltipPopup side="top">{gt("预览与安全速览")}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function SkillDetailRow({
   entry,
   instances,
@@ -526,6 +557,17 @@ function SkillDetailRow({
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-1.5">
+          {canInspectLocalSkill(entry) ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={actions.busy}
+              onClick={() => actions.onInspect(entry)}
+            >
+              <FileSearchIcon />
+              {gt("预览与安全速览")}
+            </Button>
+          ) : null}
           {entry.hasDuplicateCopies ? (
             <Button
               size="xs"
@@ -737,46 +779,51 @@ function SkillsMatrixTable({
                     className={cn("transition-colors hover:bg-muted/35", expanded && "bg-muted/25")}
                   >
                     <td className="px-3 py-2 align-middle">
-                      <button
-                        type="button"
-                        aria-expanded={expanded}
-                        onClick={() => onToggleSkill(entry.name)}
-                        className="flex w-full min-w-0 flex-wrap items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      >
-                        {expanded ? (
-                          <ChevronDownIcon
-                            className="size-3 shrink-0 text-muted-foreground"
-                            aria-hidden
-                          />
-                        ) : (
-                          <ChevronRightIcon
-                            className="size-3 shrink-0 text-muted-foreground"
-                            aria-hidden
-                          />
-                        )}
-                        <span className="min-w-0 truncate font-mono font-medium text-foreground">
-                          {entry.name}
-                        </span>
-                        {entry.hasDuplicateCopies ? (
-                          <Badge variant="warning" size="sm">
-                            <CopyIcon />
-                            {gt("重复 ×{count}", { count: entry.locations.length })}
-                          </Badge>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          onClick={() => onToggleSkill(entry.name)}
+                          className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          {expanded ? (
+                            <ChevronDownIcon
+                              className="size-3 shrink-0 text-muted-foreground"
+                              aria-hidden
+                            />
+                          ) : (
+                            <ChevronRightIcon
+                              className="size-3 shrink-0 text-muted-foreground"
+                              aria-hidden
+                            />
+                          )}
+                          <span className="min-w-0 truncate font-mono font-medium text-foreground">
+                            {entry.name}
+                          </span>
+                          {entry.hasDuplicateCopies ? (
+                            <Badge variant="warning" size="sm">
+                              <CopyIcon />
+                              {gt("重复 ×{count}", { count: entry.locations.length })}
+                            </Badge>
+                          ) : null}
+                          {entry.hasContentConflict ? (
+                            <Badge variant="error" size="sm">
+                              <TriangleAlertIcon />
+                              {gt("内容冲突")}
+                            </Badge>
+                          ) : null}
+                          {showOwnerBadges
+                            ? entry.ownerGroupLabels.map((label) => (
+                                <Badge key={label} variant="outline" size="sm">
+                                  {label}
+                                </Badge>
+                              ))
+                            : null}
+                        </button>
+                        {canInspectLocalSkill(entry) ? (
+                          <InspectSkillTrigger entry={entry} onInspect={actions.onInspect} />
                         ) : null}
-                        {entry.hasContentConflict ? (
-                          <Badge variant="error" size="sm">
-                            <TriangleAlertIcon />
-                            {gt("内容冲突")}
-                          </Badge>
-                        ) : null}
-                        {showOwnerBadges
-                          ? entry.ownerGroupLabels.map((label) => (
-                              <Badge key={label} variant="outline" size="sm">
-                                {label}
-                              </Badge>
-                            ))
-                          : null}
-                      </button>
+                      </div>
                     </td>
                     <td
                       className={cn(
@@ -869,6 +916,7 @@ export function SkillsMatrixSection({ environmentId }: SkillsMatrixSectionProps)
   const [syncRequest, setSyncRequest] = useState<SyncDialogRequest | null>(null);
   const [dedupeConflictEntry, setDedupeConflictEntry] = useState<SkillMatrixEntry | null>(null);
   const [backupEntry, setBackupEntry] = useState<SkillMatrixEntry | null>(null);
+  const [inspectorEntry, setInspectorEntry] = useState<SkillMatrixEntry | null>(null);
   const loadGeneration = useRef(0);
   const manageInFlight = useRef(false);
 
@@ -1108,6 +1156,9 @@ export function SkillsMatrixSection({ environmentId }: SkillsMatrixSectionProps)
     },
     onBackup: (entry) => {
       setBackupEntry(entry);
+    },
+    onInspect: (entry) => {
+      setInspectorEntry(entry);
     },
   };
 
@@ -1376,6 +1427,16 @@ export function SkillsMatrixSection({ environmentId }: SkillsMatrixSectionProps)
           onSubmit={async (input) => (await runManage("dedupe_skill", input)) !== null}
         />
       ) : null}
+
+      <SkillInspectorDialog
+        open={inspectorEntry !== null}
+        environmentId={environmentId}
+        skillName={inspectorEntry?.name ?? ""}
+        skillPath={inspectorEntry === null ? undefined : resolveSkillSourcePath(inspectorEntry)}
+        onOpenChange={(open) => {
+          if (!open) setInspectorEntry(null);
+        }}
+      />
 
       <AlertDialog
         open={backupEntry !== null}

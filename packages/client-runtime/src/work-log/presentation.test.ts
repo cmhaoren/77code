@@ -4,6 +4,10 @@ import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/con
 import * as DateTime from "effect/DateTime";
 
 import {
+  extractLiveCommandOutputLines,
+  liveThoughtLine,
+  liveThoughtPreviewLines,
+  liveWorkEntryDetailSnippet,
   resolveWorkEntryToolPresentation,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
@@ -202,5 +206,108 @@ describe("resolveWorkEntryToolPresentation", () => {
         toolData: { server: "another-server", tool: "preview_click" },
       }),
     ).toBeNull();
+  });
+});
+
+describe("liveThoughtLine", () => {
+  it("tracks the latest bold or markdown heading instead of freezing on the first one", () => {
+    const trace = [
+      "**Inspecting git status**",
+      "First let's check what files are modified.",
+      "",
+      "**Auditing TimelineWorkGroupRows.tsx**",
+      "Found the live thought preview bug.",
+    ].join("\n");
+    expect(liveThoughtLine(trace)).toBe("Auditing TimelineWorkGroupRows.tsx");
+  });
+
+  it("tracks the latest substantive sentence in prose and CJK streaming traces", () => {
+    expect(
+      liveThoughtLine("First checking the adapter. Now verifying the live row update path."),
+    ).toBe("Now verifying the live row update path.");
+    expect(liveThoughtLine("先看状态推导。正在定位动画暂停的原因。再")).toBe(
+      "正在定位动画暂停的原因。",
+    );
+  });
+
+  it("reads from the tail of very long reasoning traces", () => {
+    const padding = "Old reasoning line. ".repeat(300);
+    const trace = `${padding}\n\n**Final verification step**\nRunning tests now.`;
+    expect(liveThoughtLine(trace)).toBe("Final verification step");
+  });
+
+  it("advances past an earlier heading once multi-paragraph or long prose continues", () => {
+    const multiParagraph = [
+      "**Investigating layout**",
+      "First paragraph checking the scroll height.",
+      "",
+      "Second paragraph now tracing the command output stream.",
+    ].join("\n");
+    expect(liveThoughtLine(multiParagraph)).toBe(
+      "Second paragraph now tracing the command output stream.",
+    );
+
+    const longProse = [
+      "**Investigating layout**",
+      `${"Checking every detail of the streaming pipeline carefully. ".repeat(4)}Now inspecting the final buffer flush.`,
+    ].join("\n");
+    expect(liveThoughtLine(longProse)).toBe("Now inspecting the final buffer flush.");
+
+    expect(liveThoughtLine("<signature>abc123</signature>\n\nChecking the actual thought.")).toBe(
+      "Checking the actual thought.",
+    );
+  });
+});
+
+describe("liveThoughtPreviewLines", () => {
+  it("extracts up to three recent lines or sentences from streaming reasoning", () => {
+    expect(
+      liveThoughtPreviewLines("First step done. Second step checking logs. Third step verifying."),
+    ).toEqual(["First step done.", "Second step checking logs.", "Third step verifying."]);
+    expect(liveThoughtPreviewLines("Line 1\nLine 2\nLine 3\nLine 4")).toEqual([
+      "Line 2",
+      "Line 3",
+      "Line 4",
+    ]);
+  });
+});
+
+describe("liveWorkEntryDetailSnippet", () => {
+  it("surfaces command arguments without duplicating the program already named in the label", () => {
+    const entry: WorkLogPresentationEntry = {
+      id: "cmd-1",
+      createdAt: "2026-12-08T00:00:00.000Z",
+      label: "Ran command",
+      tone: "tool",
+      itemType: "command_execution",
+      command: 'pwsh -Command "node.exe scripts/build.mjs --watch"',
+    };
+    expect(liveWorkEntryDetailSnippet(entry, "Running node.exe")).toBe("scripts/build.mjs --watch");
+    expect(
+      liveWorkEntryDetailSnippet({ ...entry, command: "node.exe" }, "Running node.exe"),
+    ).toBeNull();
+  });
+
+  it("extracts dynamic tool parameters and strips workspace root prefixes", () => {
+    const entry: WorkLogPresentationEntry = {
+      id: "tool-1",
+      createdAt: "2026-12-08T00:00:00.000Z",
+      label: "Read file",
+      tone: "tool",
+      itemType: "dynamic_tool",
+      toolData: { input: { file_path: "D:/repo/apps/web/src/App.tsx" } },
+    };
+    expect(liveWorkEntryDetailSnippet(entry, "Reading file", "D:/repo")).toBe(
+      "apps/web/src/App.tsx",
+    );
+    expect(liveWorkEntryDetailSnippet(entry, "Reading apps/web/src/App.tsx", "D:/repo")).toBeNull();
+  });
+});
+
+describe("extractLiveCommandOutputLines", () => {
+  it("strips ANSI escapes and keeps the latest two non-empty lines", () => {
+    const raw =
+      "\u001b[32mBuilding\u001b[0m\n\n  step 1/3 done  \n\u001b[36mstep 2/3 compiling\u001b[0m\n   \n";
+    expect(extractLiveCommandOutputLines(raw)).toEqual(["step 1/3 done", "step 2/3 compiling"]);
   });
 });

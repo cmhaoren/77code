@@ -20,11 +20,12 @@ import ProjectScriptsControl, {
   type ProjectScriptActionResult,
 } from "../ProjectScriptsControl";
 import { T, useGT } from "gt-react";
-import { useState, type ComponentProps } from "react";
+import { useState, type ComponentProps, type MouseEvent } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
+import { ThreadProjectIssuesCard } from "./ThreadProjectIssuesCard";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
@@ -153,6 +154,25 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       : {}),
   };
 
+  const handleCardContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    // Popups the card opens bubble here through React; they, fields, links, and selected text
+    // keep their own menus.
+    const target = event.target;
+    const selection = window.getSelection();
+    if (
+      !(target instanceof Element) ||
+      !event.currentTarget.contains(target) ||
+      target.closest("input, textarea, [contenteditable], a[href]") ||
+      (selection &&
+        !selection.isCollapsed &&
+        (event.currentTarget.contains(selection.anchorNode) ||
+          event.currentTarget.contains(selection.focusNode)))
+    )
+      return;
+    event.preventDefault();
+    setMenuPosition({ x: event.clientX, y: event.clientY });
+  };
+
   return (
     <ThreadDetailsCard
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
@@ -161,24 +181,32 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       contentKey={THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
         .map((item) => item.id)
         .join(",")}
-      onContextMenu={(event) => {
-        // Popups the card opens bubble here through React; they, fields, links, and selected text
-        // keep their own menus.
-        const target = event.target;
-        const selection = window.getSelection();
-        if (
-          !(target instanceof Element) ||
-          !event.currentTarget.contains(target) ||
-          target.closest("input, textarea, [contenteditable], a[href]") ||
-          (selection &&
-            !selection.isCollapsed &&
-            (event.currentTarget.contains(selection.anchorNode) ||
-              event.currentTarget.contains(selection.focusNode)))
-        )
-          return;
-        event.preventDefault();
-        setMenuPosition({ x: event.clientX, y: event.clientY });
-      }}
+      onContextMenu={handleCardContextMenu}
+      secondaryCard={
+        visible.issues ? (
+          <ThreadProjectIssuesCard
+            environmentId={props.environmentId}
+            projectId={props.projectId}
+            threadRef={activeThreadRef}
+            composerDraftTarget={props.composerDraftTarget}
+            onComposerFocusRequest={props.onComposerFocusRequest}
+            layout="card"
+            onContextMenu={handleCardContextMenu}
+          />
+        ) : null
+      }
+      popoverFooter={
+        visible.issues ? (
+          <ThreadProjectIssuesCard
+            environmentId={props.environmentId}
+            projectId={props.projectId}
+            threadRef={activeThreadRef}
+            composerDraftTarget={props.composerDraftTarget}
+            onComposerFocusRequest={props.onComposerFocusRequest}
+            layout="section"
+          />
+        ) : null
+      }
     >
       {(density) => {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.

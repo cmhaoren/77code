@@ -1041,6 +1041,25 @@ export const layer: Layer.Layer<
             scopeId: id,
             ordinalWithinScope: baselineOrdinal,
           });
+          // Uncommitted work the turn left alone is the baseline's snapshot again, so its ref is
+          // copied instead of every file being staged: most repositories of a turn are untouched.
+          if (
+            cleanHead === null &&
+            cleanAtStart === null &&
+            (yield* checkpointStore
+              .copyCheckpointRefIfUnchanged({
+                cwd,
+                fromCheckpointRef: baselineRef,
+                toCheckpointRef: yield* checkpointRefFor({
+                  scopeId: id,
+                  ordinalWithinScope: input.ordinalWithinScope,
+                }),
+                ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
+              })
+              .pipe(Effect.orElseSucceed(() => false)))
+          ) {
+            return unchanged;
+          }
           const baselineExists = yield* checkpointStore
             .hasCheckpointRef({ cwd, checkpointRef: baselineRef })
             .pipe(Effect.orElseSucceed(() => false));

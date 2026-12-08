@@ -55,9 +55,14 @@ const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPubli
   defaultValue: () => false,
 });
 // Only explicit manual refreshes (e.g. Limits page / provider status refresh) probe Antigravity
-// usage; startup, periodic checks, session starts, and post-turn limit failures never probe.
+// usage; startup, periodic checks, session starts, model catalog refreshes, runtime updates,
+// workspace refreshes, and post-turn limit failures never probe.
 const ProbingUsageOnManualRefresh = Context.Reference<boolean>(
   "t3/provider/AntigravityProbingUsageOnManualRefresh",
+  { defaultValue: () => false },
+);
+export const SuppressAntigravityUsageProbe = Context.Reference<boolean>(
+  "t3/provider/SuppressAntigravityUsageProbe",
   { defaultValue: () => false },
 );
 
@@ -176,7 +181,10 @@ interface AntigravityProviderOptions {
   readonly supportsTextGeneration: Effect.Effect<boolean>;
   readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
   readonly clearUsage?: Effect.Effect<void>;
-  readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
+  readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
+  /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
+  readonly snapshotInputChanges?: Stream.Stream<unknown>;
+  readonly canInstall?: boolean;
   readonly auth?: { readonly type: string; readonly label: string };
   /** Modes the last session advertised, saved because initialize alone does not report them. */
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
@@ -233,7 +241,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           : "Antigravity is disabled in T3 Code settings.",
       },
     }),
-    setup: { canAuthenticate: true, canInstall: true },
+    setup: { canAuthenticate: true, canInstall: options.canInstall ?? true },
     supportsConversationRollback: true,
     supportsTextGeneration: false,
     workspaceSnapshots: [],
@@ -385,21 +393,24 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     if (
       initialized !== undefined &&
       next.authRevision === before.authRevision &&
-      (yield* ProbingUsageOnManualRefresh)
+      (yield* ProbingUsageOnManualRefresh) &&
+      !(yield* SuppressAntigravityUsageProbe)
     ) {
       yield* refreshUsage();
     }
     return yield* options.stampIdentity(next.draft);
   });
 
-  const maintenanceCapabilities =
-    options.maintenanceCapabilities ??
-    makeManualOnlyProviderMaintenanceCapabilities({
-      provider: ProviderDriverKind.make("antigravity"),
-      packageName: null,
-    });
+  const resolveMaintenance =
+    options.resolveMaintenance ??
+    Effect.succeed(
+      makeManualOnlyProviderMaintenanceCapabilities({
+        provider: ProviderDriverKind.make("antigravity"),
+        packageName: null,
+      }),
+    );
   const managed = yield* makeManagedServerProvider({
-    resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+    resolveMaintenance: () => resolveMaintenance,
     getSettings: Effect.succeed(settings),
     streamSettings: Stream.empty,
     haveSettingsChanged: () => false,
@@ -407,7 +418,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
     enrichSnapshot: ({ publishSnapshot }) =>
-      SubscriptionRef.changes(metadata).pipe(
+      Stream.merge(
+        SubscriptionRef.changes(metadata),
+        Stream.mapEffect(options.snapshotInputChanges ?? Stream.empty, () =>
+          SubscriptionRef.get(metadata),
+        ),
+      ).pipe(
         Stream.runForEach((state) =>
           options.stampIdentity(state.draft).pipe(Effect.flatMap(publishSnapshot)),
         ),

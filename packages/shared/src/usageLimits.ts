@@ -1193,6 +1193,7 @@ function resolveQuotaCycleMultipliers(
 
 const APIGOTO_ROUTE_PROVIDER_PATTERN = /^apigoto(?:[-_][a-z0-9]+|\d+)?$/iu;
 const APIGOTO_ROLLING_WINDOW_PREFIX = "apigoto-rolling-";
+const MINIMAX_WEEKLY_WINDOW_PREFIX = "minimax-weekly-";
 
 export interface ParsedApigotoCompositeModel {
   readonly routeProvider: string;
@@ -1264,6 +1265,36 @@ function apigotoRouteIdFromWindow(window: ServerProviderUsageWindow): string | n
   if (!id.startsWith(APIGOTO_ROLLING_WINDOW_PREFIX)) return null;
   const routeId = id.slice(APIGOTO_ROLLING_WINDOW_PREFIX.length).trim();
   return routeId.length > 0 ? routeId : null;
+}
+
+function minimaxRouteIdFromWindow(window: ServerProviderUsageWindow): string | null {
+  const id = window.id.trim().toLowerCase();
+  if (!id.startsWith(MINIMAX_WEEKLY_WINDOW_PREFIX)) return null;
+  const routeId = id.slice(MINIMAX_WEEKLY_WINDOW_PREFIX.length).trim();
+  return routeId.length > 0 ? routeId : null;
+}
+
+function parseDshRouteProvider(slug: string): string | null {
+  const trimmed = slug.trim();
+  if (trimmed.length === 0) return null;
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.length >= 2 && typeof parsed[0] === "string") {
+        const provider = parsed[0].trim();
+        return provider.length > 0 ? provider : null;
+      }
+      return null;
+    } catch {
+      // Fall through to slash format.
+    }
+  }
+  const slash = trimmed.indexOf("/");
+  if (slash > 0 && slash < trimmed.length - 1) {
+    const provider = trimmed.slice(0, slash).trim();
+    return provider.length > 0 ? provider : null;
+  }
+  return null;
 }
 
 export interface ProviderQuotaRouteEvaluation {
@@ -1338,8 +1369,9 @@ function applicableQuotaWindowsForRouting(
     return { windows: [] };
   }
 
-  // DeepSeek Harness emits one rolling window per apigoto key (`apigoto-rolling-<routeId>`) on a
-  // single provider instance. Isolate the window belonging to the requested key so keys never mix.
+  // DeepSeek Harness emits one rolling window per apigoto key (`apigoto-rolling-<routeId>`) and
+  // one weekly window per MiniMax subscription route (`minimax-weekly-<routeId>`) on a single
+  // provider instance. Isolate the window belonging to the requested route so routes never mix.
   if (model !== undefined) {
     const parsedApigoto = parseApigotoCompositeModel(model);
     if (parsedApigoto !== null) {
@@ -1352,6 +1384,16 @@ function applicableQuotaWindowsForRouting(
           (window) => apigotoRouteIdFromWindow(window) === targetRoute,
         );
         return { windows: routeWindows.map((window) => effectiveWindowAt(window, nowMs)) };
+      }
+    } else if (limits.group?.id === "acpRegistry:deepseek-harness") {
+      const targetRoute = parseDshRouteProvider(model)?.toLowerCase();
+      if (targetRoute) {
+        const routeWindows = modelMatchingWindows.filter(
+          (window) => minimaxRouteIdFromWindow(window) === targetRoute,
+        );
+        if (routeWindows.length > 0) {
+          return { windows: routeWindows.map((window) => effectiveWindowAt(window, nowMs)) };
+        }
       }
     }
   }

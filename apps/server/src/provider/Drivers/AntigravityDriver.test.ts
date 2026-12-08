@@ -9,6 +9,7 @@ import {
   ProviderSessionId,
   ThreadId,
   type AntigravitySettings,
+  type ProviderInstallState,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -17,6 +18,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient } from "effect/http";
 
@@ -59,6 +61,18 @@ const blockedCredentialKeys = new Set([
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
+
+const noManagedRuntime: ProviderInstallState = {
+  driver: ProviderDriverKind.make("antigravity"),
+  operationId: null,
+  phase: "idle",
+  downloadedBytes: 0,
+  totalBytes: null,
+  version: null,
+  installedVersion: null,
+  canRemove: false,
+  message: null,
+};
 
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   options: {
@@ -156,6 +170,14 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
 
   const layerInstallation = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: root,
+    supported: Effect.succeed(true),
+    latestVersion: Effect.succeed(null),
+    latestVersionChanges: Stream.make(null),
+    fetchChannelVersion: Effect.succeed(null),
+    checkForUpdate: Effect.void,
+    invalidateUpdateCheck: Effect.void,
+    state: Effect.succeed(noManagedRuntime),
+    changes: Stream.make(noManagedRuntime),
     compatibility: (version) =>
       Effect.succeed(
         resolveProviderCompatibility(
@@ -694,6 +716,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           Effect.provide(
             Layer.mock(AntigravityInstallation.AntigravityInstallation)({
               managedDirectory: config.stateDir,
+              supported: Effect.succeed(true),
               resolve: () => Effect.die("unused"),
               acquire: () => Effect.die("unused"),
             }),

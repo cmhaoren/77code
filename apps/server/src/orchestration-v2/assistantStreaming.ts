@@ -112,11 +112,15 @@ export function splitBufferedAssistantText(text: string): { ready: string; rest:
 // Long enough to ride out normal gaps between chunks; short enough that text written before a
 // long tool call or background wait does not look lost.
 const ASSISTANT_IDLE_FLUSH_MS = 800;
+// Reasoning streams into the live status card instead of formatted reply blocks, so deliver on a
+// steady cadence rather than waiting for blank-line paragraph breaks.
+const REASONING_STREAM_THROTTLE_MS = 250;
 
 type StreamedMessage = {
   readonly id: string;
   readonly text: string;
   readonly streaming: boolean;
+  readonly isReasoning: boolean;
 };
 
 interface StreamTrack {
@@ -129,12 +133,15 @@ interface StreamTrack {
 }
 
 function streamedMessage(event: ProviderAdapter.ProviderAdapterV2Event): StreamedMessage | null {
-  if (event.type === "message.updated" && event.message.role === "assistant") return event.message;
+  if (event.type === "message.updated" && event.message.role === "assistant") {
+    return { ...event.message, isReasoning: false };
+  }
   if (
     event.type === "turn_item.updated" &&
     (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning")
-  )
-    return event.turnItem;
+  ) {
+    return { ...event.turnItem, isReasoning: event.turnItem.type === "reasoning" };
+  }
   return null;
 }
 
@@ -190,6 +197,27 @@ export function makeAssistantStreamingFilter(
       if (mode === "turn") return null;
       const previous = tracks.get(key);
       const delivered = previous?.text ?? "";
+      if (message.isReasoning) {
+        if (message.text === delivered) return null;
+        if (previous === undefined || now - previous.at >= REASONING_STREAM_THROTTLE_MS) {
+          track(key, {
+            text: message.text,
+            at: now,
+            held: null,
+            dueAt: now,
+            scan: EMPTY_SCAN,
+          });
+          return event;
+        }
+        track(key, {
+          text: delivered,
+          at: previous.at,
+          held: event,
+          dueAt: previous.at + REASONING_STREAM_THROTTLE_MS,
+          scan: EMPTY_SCAN,
+        });
+        return null;
+      }
       const hold = (scan = previous?.scan ?? EMPTY_SCAN) => {
         track(key, {
           text: delivered,

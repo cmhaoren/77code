@@ -30,7 +30,12 @@ export const DSH_USAGE_GROUP = {
 
 const DEFAULT_APIGOTO_BASE_URL = "https://api.apigoto.com/v1";
 const APIGOTO_USAGE_PATH = "/v1/usage";
+const DEFAULT_MINIMAX_BASE_URL = "https://api.minimax.cn/v1";
+const MINIMAX_TOKEN_PLAN_REMAINS_PATH = "/v1/token_plan/remains";
+const MINIMAX_CODING_PLAN_REMAINS_PATH = "/v1/api/openplatform/coding_plan/remains";
+const MINIMAX_ROUTE_PROVIDER_PATTERN = /^minimax(?:[-_][a-z0-9]+|\d+)?$/iu;
 const REQUEST_TIMEOUT = "10 seconds";
+const MAX_TRANSIENT_ATTEMPTS = 2;
 const DAY_SECONDS = 24 * 60 * 60;
 const HOUR_SECONDS = 60 * 60;
 const WEEK_SECONDS = 7 * DAY_SECONDS;
@@ -49,6 +54,7 @@ export interface DshUsageLimitsResult {
     readonly workspaceId?: string;
   };
   readonly authRejected?: boolean;
+  readonly partialFailure?: boolean;
 }
 
 interface ApigotoRouteConfig {
@@ -61,6 +67,17 @@ interface ApigotoRouteConfig {
 interface ResolvedApigotoRoute extends ApigotoRouteConfig {
   readonly apiKey: string;
   readonly accountLabel?: string;
+}
+
+interface MinimaxRouteConfig {
+  readonly id: string;
+  readonly apiKeyEnv: string;
+  readonly baseUrl: string;
+  readonly displayName?: string;
+}
+
+interface ResolvedMinimaxRoute extends MinimaxRouteConfig {
+  readonly apiKey: string;
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -93,6 +110,23 @@ function sanitizeBaseUrl(rawUrl: string): string | undefined {
 function isApigotoBaseUrl(rawUrl: string | undefined): boolean {
   if (!rawUrl || !URL.canParse(rawUrl)) return false;
   return new URL(rawUrl).hostname.toLowerCase() === "api.apigoto.com";
+}
+
+function isMinimaxBaseUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl || !URL.canParse(rawUrl)) return false;
+  const host = new URL(rawUrl).hostname.toLowerCase();
+  return (
+    host === "minimax.cn" ||
+    host.endsWith(".minimax.cn") ||
+    host === "minimaxi.com" ||
+    host.endsWith(".minimaxi.com") ||
+    host === "minimax.io" ||
+    host.endsWith(".minimax.io")
+  );
+}
+
+function isMinimaxRouteProvider(providerId: string): boolean {
+  return MINIMAX_ROUTE_PROVIDER_PATTERN.test(providerId.trim());
 }
 
 function readProfileName(commandArgs: ReadonlyArray<string>): string | undefined {
@@ -131,6 +165,39 @@ function extractApigotoRoutes(document: unknown): ReadonlyArray<ApigotoRouteConf
         id: providerId,
         apiKeyEnv,
         baseUrl,
+        ...(displayName !== undefined ? { displayName } : {}),
+      });
+    }
+  }
+  return routes;
+}
+
+function extractMinimaxRoutes(document: unknown): ReadonlyArray<MinimaxRouteConfig> {
+  if (!Array.isArray(document)) return [];
+  const routes: MinimaxRouteConfig[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of document) {
+    if (!isObject(entry)) continue;
+    const config = entry["config"];
+    if (!isObject(config)) continue;
+    const providers = config["providers"];
+    if (!isObject(providers)) continue;
+    for (const [providerId, rawRoute] of Object.entries(providers)) {
+      if (!isObject(rawRoute)) continue;
+      const rawBaseUrl = readString(rawRoute, "baseURL");
+      const matchesMinimax =
+        rawBaseUrl !== undefined
+          ? isMinimaxBaseUrl(rawBaseUrl)
+          : isMinimaxRouteProvider(providerId);
+      if (!matchesMinimax) continue;
+      const apiKeyEnv = readString(rawRoute, "apiKeyEnv");
+      if (!apiKeyEnv || seenIds.has(providerId)) continue;
+      seenIds.add(providerId);
+      const displayName = readString(rawRoute, "displayName");
+      routes.push({
+        id: providerId,
+        apiKeyEnv,
+        baseUrl: rawBaseUrl ?? DEFAULT_MINIMAX_BASE_URL,
         ...(displayName !== undefined ? { displayName } : {}),
       });
     }
@@ -228,6 +295,93 @@ function formatWindowLabel(route: ResolvedApigotoRoute, windowSec: number): stri
   return `apigoto · ${durationTag}`;
 }
 
+function formatMinimaxWeeklyLabel(
+  route: ResolvedMinimaxRoute,
+  windowSec: number,
+  totalMinimaxRoutes: number,
+): string {
+  const durationTag = formatDurationTag(windowSec);
+  const slot = routeSlotLabel(route.id);
+  const rawDisplay = route.displayName?.trim();
+  const customDisplay =
+    rawDisplay && rawDisplay.toLowerCase() !== "minimax" ? rawDisplay : undefined;
+  if (customDisplay) {
+    return /^minimax\b/iu.test(customDisplay)
+      ? `${customDisplay} · ${durationTag}`
+      : `MiniMax · ${customDisplay} · ${durationTag}`;
+  }
+  if (slot) return `MiniMax · ${slot} · ${durationTag}`;
+  if (totalMinimaxRoutes > 1) return `MiniMax · ${route.id} · ${durationTag}`;
+  return `MiniMax · ${durationTag}`;
+}
+
+function extractMinimaxWeeklyWindowFromPayload(
+  body: unknown,
+  nowMs: number,
+): {
+  readonly usedPercent: number;
+  readonly windowSec: number;
+  readonly resetsAt?: string;
+} | null {
+  if (!isObject(body)) return null;
+  const baseResp = body["base_resp"];
+  if (isObject(baseResp)) {
+    const statusCode = readNumber(baseResp["status_code"]);
+    if (statusCode !== undefined && statusCode !== 0) return null;
+  }
+  const rawRemains = body["model_remains"];
+  if (!Array.isArray(rawRemains) || rawRemains.length === 0) return null;
+
+  const entries = rawRemains.filter(isObject);
+  if (entries.length === 0) return null;
+  const ordered = [
+    ...entries.filter((entry) => readString(entry, "model_name")?.toLowerCase() === "general"),
+    ...entries.filter((entry) => readString(entry, "model_name")?.toLowerCase() !== "general"),
+  ];
+
+  for (const entry of ordered) {
+    const remainingPercent = readNumber(entry["current_weekly_remaining_percent"]);
+    const explicitUsedPercent = readNumber(entry["current_weekly_used_percent"]);
+    const weeklyTotal = readNumber(entry["current_weekly_total_count"]);
+    // Note: in MiniMax's Coding Plan API, `current_weekly_usage_count` reports remaining count.
+    const weeklyRemainingCount = readNumber(entry["current_weekly_usage_count"]);
+
+    let rawUsedPercent: number | undefined;
+    if (remainingPercent !== undefined) {
+      rawUsedPercent = 100 - remainingPercent;
+    } else if (explicitUsedPercent !== undefined) {
+      rawUsedPercent = explicitUsedPercent;
+    } else if (weeklyTotal !== undefined && weeklyTotal > 0 && weeklyRemainingCount !== undefined) {
+      rawUsedPercent = ((weeklyTotal - weeklyRemainingCount) / weeklyTotal) * 100;
+    }
+    if (rawUsedPercent === undefined) continue;
+
+    const weeklyStartMs = readNumber(entry["weekly_start_time"]);
+    const weeklyEndMs = readNumber(entry["weekly_end_time"]);
+    const weeklyRemainsMs = readNumber(entry["weekly_remains_time"]);
+    const derivedWindowSec =
+      weeklyStartMs !== undefined && weeklyEndMs !== undefined && weeklyEndMs > weeklyStartMs
+        ? Math.round((weeklyEndMs - weeklyStartMs) / 1000)
+        : WEEK_SECONDS;
+    const windowSec = derivedWindowSec > 0 ? derivedWindowSec : WEEK_SECONDS;
+    const resetMs =
+      weeklyEndMs !== undefined && weeklyEndMs > 0
+        ? Math.trunc(weeklyEndMs)
+        : weeklyRemainsMs !== undefined && weeklyRemainsMs >= 0
+          ? Math.trunc(nowMs + weeklyRemainsMs)
+          : undefined;
+    const resetsAt =
+      resetMs !== undefined ? DateTime.formatIso(DateTime.makeUnsafe(resetMs)) : undefined;
+
+    return {
+      usedPercent: Math.round(clampPercent(rawUsedPercent) * 100) / 100,
+      windowSec,
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+    };
+  }
+  return null;
+}
+
 function extractRollingWindowFromPayload(body: unknown): {
   readonly usedPercent: number;
   readonly windowSec: number;
@@ -306,12 +460,18 @@ function unavailableResult(
   };
 }
 
-function computeCredentialFingerprint(routes: ReadonlyArray<ResolvedApigotoRoute>): string {
-  const uniqueSorted = [...new Set(routes.map((route) => route.apiKey))].sort();
+function computeCredentialFingerprint(
+  apigotoRoutes: ReadonlyArray<ResolvedApigotoRoute>,
+  minimaxRoutes: ReadonlyArray<ResolvedMinimaxRoute>,
+): string {
+  const uniqueApigoto = [...new Set(apigotoRoutes.map((route) => route.apiKey))].sort();
+  const uniqueMinimax = [...new Set(minimaxRoutes.map((route) => route.apiKey))].sort();
+  const payload =
+    uniqueMinimax.length === 0
+      ? `dsh-apigoto:${uniqueApigoto.join("\n")}`
+      : `dsh-apigoto:${uniqueApigoto.join("\n")}\ndsh-minimax:${uniqueMinimax.join("\n")}`;
   return Hex.encode(
-    textEncoder.encode(`dsh-apigoto:${uniqueSorted.join("\n")}`).length > 0
-      ? sha256(textEncoder.encode(`dsh-apigoto:${uniqueSorted.join("\n")}`))
-      : new Uint8Array(),
+    textEncoder.encode(payload).length > 0 ? sha256(textEncoder.encode(payload)) : new Uint8Array(),
   );
 }
 
@@ -320,11 +480,18 @@ function computeCredentialFingerprint(routes: ReadonlyArray<ResolvedApigotoRoute
  * Reads DSH's profile routes and resolves keys in DSH's precedence order without
  * exposing or persisting raw API keys.
  */
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
 export const readDshUsageLimits = Effect.fn("DshUsageLimits.read")(function* (input: {
   readonly settings: AcpRegistrySettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly previousUsageLimits?: ServerProviderUsageLimits | undefined;
 }) {
-  const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  const now = yield* DateTime.now;
+  const nowMs = DateTime.toEpochMillis(now);
+  const checkedAt = DateTime.formatIso(now);
   if (!input.settings.enabled || !isDeepSeekHarnessInstance(input.settings)) {
     return unavailableResult(checkedAt, "unsupported", "Not a DeepSeek Harness instance.");
   }
@@ -348,10 +515,14 @@ export const readDshUsageLimits = Effect.fn("DshUsageLimits.read")(function* (in
     .readFileString(patchPath)
     .pipe(Effect.orElseSucceed(() => ""));
   const parsedPatch = patchContent ? decodeYaml(patchContent) : Option.none();
-  const discoveredRoutes = Option.isSome(parsedPatch)
+  const discoveredApigotoRoutes = Option.isSome(parsedPatch)
     ? extractApigotoRoutes(parsedPatch.value)
     : [];
-  const candidateRoutes = discoveredRoutes.length > 0 ? discoveredRoutes : DEFAULT_FALLBACK_ROUTES;
+  const discoveredMinimaxRoutes = Option.isSome(parsedPatch)
+    ? extractMinimaxRoutes(parsedPatch.value)
+    : [];
+  const candidateApigotoRoutes =
+    discoveredApigotoRoutes.length > 0 ? discoveredApigotoRoutes : DEFAULT_FALLBACK_ROUTES;
 
   const [credentialsContent, dotEnvContent, accountsContent] = yield* Effect.all(
     [
@@ -374,30 +545,75 @@ export const readDshUsageLimits = Effect.fn("DshUsageLimits.read")(function* (in
     ? readApigotoAccountLabels(accountsContent)
     : new Map<string, string>();
 
-  const resolvedRoutes: ResolvedApigotoRoute[] = [];
-  const seenKeys = new Set<string>();
-  for (const route of candidateRoutes) {
-    const key =
-      credentialRefs.get(route.apiKeyEnv) ??
-      (input.environment[route.apiKeyEnv]?.trim() || undefined) ??
-      dotEnv.get(route.apiKeyEnv);
-    if (!key || seenKeys.has(key)) continue;
-    seenKeys.add(key);
+  const resolveKey = (apiKeyEnv: string): string | undefined =>
+    credentialRefs.get(apiKeyEnv) ??
+    (input.environment[apiKeyEnv]?.trim() || undefined) ??
+    dotEnv.get(apiKeyEnv);
+
+  const resolvedApigotoRoutes: ResolvedApigotoRoute[] = [];
+  const seenApigotoKeys = new Set<string>();
+  for (const route of candidateApigotoRoutes) {
+    const key = resolveKey(route.apiKeyEnv);
+    if (!key || seenApigotoKeys.has(key)) continue;
+    seenApigotoKeys.add(key);
     const accountLabel = accountLabels.get(key);
-    resolvedRoutes.push({
+    resolvedApigotoRoutes.push({
       ...route,
       apiKey: key,
       ...(accountLabel !== undefined ? { accountLabel } : {}),
     });
   }
 
-  if (resolvedRoutes.length === 0) {
-    return unavailableResult(checkedAt, "unsupported", "No apigoto API keys configured.");
+  const resolvedMinimaxRoutes: ResolvedMinimaxRoute[] = [];
+  const seenMinimaxKeys = new Set<string>();
+  for (const route of discoveredMinimaxRoutes) {
+    const key = resolveKey(route.apiKeyEnv);
+    if (!key || seenMinimaxKeys.has(key)) continue;
+    seenMinimaxKeys.add(key);
+    resolvedMinimaxRoutes.push({
+      ...route,
+      apiKey: key,
+    });
   }
 
-  const credentialFingerprint = computeCredentialFingerprint(resolvedRoutes);
+  if (resolvedApigotoRoutes.length === 0 && resolvedMinimaxRoutes.length === 0) {
+    return unavailableResult(
+      checkedAt,
+      "unsupported",
+      "No apigoto or MiniMax API keys configured.",
+    );
+  }
 
-  const probeRoute = Effect.fn("DshUsageLimits.probeRoute")(function* (
+  const credentialFingerprint = computeCredentialFingerprint(
+    resolvedApigotoRoutes,
+    resolvedMinimaxRoutes,
+  );
+
+  const executeJsonWithRetry = Effect.fn("DshUsageLimits.executeJsonWithRetry")(function* (
+    request: HttpClientRequest.HttpClientRequest,
+  ) {
+    for (let attempt = 1; attempt <= MAX_TRANSIENT_ATTEMPTS; attempt += 1) {
+      const outcome = yield* httpClient
+        .execute(request)
+        .pipe(Effect.timeoutOption(REQUEST_TIMEOUT), Effect.result);
+      if (outcome._tag === "Failure" || Option.isNone(outcome.success)) {
+        if (attempt < MAX_TRANSIENT_ATTEMPTS) continue;
+        return null;
+      }
+      const response = outcome.success.value;
+      if (isRetryableHttpStatus(response.status)) {
+        if (attempt < MAX_TRANSIENT_ATTEMPTS) continue;
+        return null;
+      }
+      return yield* HttpClientResponse.filterStatusOk(response).pipe(
+        Effect.flatMap((okResponse) => okResponse.json),
+        Effect.orElseSucceed(() => null),
+      );
+    }
+    return null;
+  });
+
+  const probeApigotoRoute = Effect.fn("DshUsageLimits.probeApigotoRoute")(function* (
     route: ResolvedApigotoRoute,
   ) {
     const origin = sanitizeBaseUrl(route.baseUrl);
@@ -406,12 +622,7 @@ export const readDshUsageLimits = Effect.fn("DshUsageLimits.read")(function* (in
       HttpClientRequest.setHeader("authorization", `Bearer ${route.apiKey}`),
       HttpClientRequest.setHeader("accept", "application/json"),
     );
-    const response = yield* httpClient.execute(request).pipe(Effect.timeoutOption(REQUEST_TIMEOUT));
-    if (Option.isNone(response)) return null;
-    const body = yield* HttpClientResponse.filterStatusOk(response.value).pipe(
-      Effect.flatMap((okResponse) => okResponse.json),
-      Effect.orElseSucceed(() => null),
-    );
+    const body = yield* executeJsonWithRetry(request);
     const parsed = extractRollingWindowFromPayload(body);
     if (!parsed) return null;
 
@@ -426,24 +637,98 @@ export const readDshUsageLimits = Effect.fn("DshUsageLimits.read")(function* (in
     return { window, plan: parsed.plan };
   });
 
-  const results = yield* Effect.forEach(
-    resolvedRoutes,
-    (route) => probeRoute(route).pipe(Effect.orElseSucceed(() => null)),
+  const probeMinimaxRoute = Effect.fn("DshUsageLimits.probeMinimaxRoute")(function* (
+    route: ResolvedMinimaxRoute,
+  ) {
+    const origin = sanitizeBaseUrl(route.baseUrl);
+    if (!origin) return null;
+    const candidatePaths = [MINIMAX_TOKEN_PLAN_REMAINS_PATH, MINIMAX_CODING_PLAN_REMAINS_PATH];
+    const probeEndpoint = Effect.fn("DshUsageLimits.probeMinimaxEndpoint")(function* (
+      endpointPath: string,
+    ) {
+      const request = HttpClientRequest.get(`${origin}${endpointPath}`).pipe(
+        HttpClientRequest.setHeader("authorization", `Bearer ${route.apiKey}`),
+        HttpClientRequest.setHeader("accept", "application/json"),
+      );
+      const body = yield* executeJsonWithRetry(request);
+      const parsed = extractMinimaxWeeklyWindowFromPayload(body, nowMs);
+      if (!parsed) {
+        return yield* Effect.fail("no-minimax-window" as const);
+      }
+      const window: ServerProviderUsageWindow = {
+        id: `minimax-weekly-${route.id}`,
+        kind: "weekly",
+        label: formatMinimaxWeeklyLabel(route, parsed.windowSec, resolvedMinimaxRoutes.length),
+        usedPercent: parsed.usedPercent,
+        windowDurationMins: Math.max(1, Math.round(parsed.windowSec / MINUTE_SECONDS)),
+        ...(parsed.resetsAt !== undefined ? { resetsAt: parsed.resetsAt } : {}),
+        blocksModel: false,
+      };
+      return { window };
+    });
+    return yield* Effect.raceAll(candidatePaths.map(probeEndpoint)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+  });
+
+  const [apigotoResults, minimaxResults] = yield* Effect.all(
+    [
+      Effect.forEach(
+        resolvedApigotoRoutes,
+        (route) => probeApigotoRoute(route).pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: "unbounded" },
+      ),
+      Effect.forEach(
+        resolvedMinimaxRoutes,
+        (route) => probeMinimaxRoute(route).pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: "unbounded" },
+      ),
+    ],
     { concurrency: "unbounded" },
   );
+
+  const previousWindowById =
+    input.previousUsageLimits !== undefined &&
+    !input.previousUsageLimits.unavailable &&
+    input.previousUsageLimits.credentialFingerprint === credentialFingerprint
+      ? new Map(input.previousUsageLimits.windows.map((window) => [window.id, window] as const))
+      : null;
+
   const windows: ServerProviderUsageWindow[] = [];
   let plan: string | undefined;
-  for (const item of results) {
-    if (!item) continue;
-    windows.push(item.window);
-    if (!plan && item.plan) plan = item.plan;
+  let succeededCount = 0;
+  let failedCount = 0;
+  for (let index = 0; index < resolvedApigotoRoutes.length; index += 1) {
+    const route = resolvedApigotoRoutes[index]!;
+    const item = apigotoResults[index];
+    if (item) {
+      succeededCount += 1;
+      windows.push(item.window);
+      if (!plan && item.plan) plan = item.plan;
+    } else {
+      failedCount += 1;
+      const previous = previousWindowById?.get(`apigoto-rolling-${route.id}`);
+      if (previous) windows.push(previous);
+    }
+  }
+  for (let index = 0; index < resolvedMinimaxRoutes.length; index += 1) {
+    const route = resolvedMinimaxRoutes[index]!;
+    const item = minimaxResults[index];
+    if (item) {
+      succeededCount += 1;
+      windows.push(item.window);
+    } else {
+      failedCount += 1;
+      const previous = previousWindowById?.get(`minimax-weekly-${route.id}`);
+      if (previous) windows.push(previous);
+    }
   }
 
-  if (windows.length === 0) {
+  if (succeededCount === 0) {
     return unavailableResult(
       checkedAt,
       "probeFailed",
-      "Could not read apigoto usage limits.",
+      "Could not read DeepSeek Harness usage limits.",
       credentialFingerprint,
     );
   }
@@ -456,5 +741,6 @@ export const readDshUsageLimits = Effect.fn("DshUsageLimits.read")(function* (in
       credentialFingerprint,
     },
     ...(plan !== undefined ? { auth: { label: plan } } : {}),
+    ...(failedCount > 0 ? { partialFailure: true } : {}),
   } satisfies DshUsageLimitsResult;
 });

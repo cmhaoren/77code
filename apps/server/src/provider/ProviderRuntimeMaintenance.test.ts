@@ -9,7 +9,9 @@ import {
 } from "@t3tools/contracts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -17,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -111,7 +114,13 @@ const makeCatalog = Effect.fn("ProviderRuntimeMaintenance.test.makeCatalog")(fun
   });
 });
 
-const makeMaintenance = (catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"]) =>
+const makeMaintenance = (
+  catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+  overrides?: {
+    readonly antigravity?: Partial<AntigravityInstallation.AntigravityInstallation["Service"]>;
+    readonly codex?: Partial<CodexInstallation.CodexInstallation["Service"]>;
+  },
+) =>
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const path = yield* Path.Path;
@@ -123,6 +132,7 @@ const makeMaintenance = (catalog: AcpRegistrySupport.AcpRegistryCatalog["Service
       cancel: () => Effect.die("unexpected Antigravity cancel"),
       changes: Stream.empty,
       remove: () => Effect.die("unexpected Antigravity remove"),
+      ...overrides?.antigravity,
     } as unknown as AntigravityInstallation.AntigravityInstallation["Service"];
     const codex = {
       managedDirectory: path.join(config.baseDir, "tools", "codex"),
@@ -132,6 +142,7 @@ const makeMaintenance = (catalog: AcpRegistrySupport.AcpRegistryCatalog["Service
       cancel: () => Effect.die("unexpected Codex cancel"),
       changes: Stream.empty,
       remove: () => Effect.die("unexpected Codex remove"),
+      ...overrides?.codex,
     } as unknown as CodexInstallation.CodexInstallation["Service"];
     return yield* ProviderRuntimeMaintenance.ProviderRuntimeMaintenance.pipe(
       Effect.provide(
@@ -436,5 +447,228 @@ describe("ProviderRuntimeMaintenance", () => {
         expect(runtime?.activeVersion).toBe("1.18.0");
         expect(runtime?.versions.map((v) => v.version)).toEqual(["1.18.0"]);
       }).pipe(Effect.scoped, Effect.provide(harness({ registry: registryJson("1.19.0") }))),
+  );
+
+  it.effect(
+    "awaits background Antigravity and Codex installs before reporting updated versions",
+    () =>
+      Effect.gen(function* () {
+        const testScope = yield* Effect.scope;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const antigravityDir = path.join(config.baseDir, "tools", "antigravity-acp", "test-target");
+        const oldReleaseId = "1".repeat(64);
+        const newReleaseId = "2".repeat(64);
+        const writeAntigravityRelease = (releaseId: string, version: string) =>
+          Effect.gen(function* () {
+            const versionDir = path.join(antigravityDir, "versions", releaseId);
+            yield* fileSystem.makeDirectory(versionDir, { recursive: true });
+            yield* fileSystem.writeFileString(
+              path.join(versionDir, ".install-complete.json"),
+              JSON.stringify({ releaseId, version }),
+            );
+            yield* fileSystem.writeFileString(
+              path.join(antigravityDir, "active.json"),
+              JSON.stringify({ releaseId }),
+            );
+          });
+        yield* writeAntigravityRelease(oldReleaseId, "1.5.21");
+
+        const antigravityState = yield* SubscriptionRef.make<ProviderInstallState>({
+          ...installState("antigravity", "1.5.21"),
+          version: "1.5.23",
+        });
+        const finishAntigravity = yield* Deferred.make<void>();
+        const startedAntigravity = yield* Deferred.make<void>();
+
+        const codexDir = path.join(config.baseDir, "tools", "codex");
+        const writeCodexRelease = (version: string) =>
+          Effect.gen(function* () {
+            const versionDir = path.join(codexDir, version);
+            yield* fileSystem.makeDirectory(versionDir, { recursive: true });
+            yield* fileSystem.writeFileString(
+              path.join(versionDir, ".install-complete.json"),
+              JSON.stringify({ version }),
+            );
+            yield* fileSystem.writeFileString(
+              path.join(codexDir, "active.json"),
+              JSON.stringify({ version }),
+            );
+          });
+        yield* writeCodexRelease("0.117.0");
+
+        const codexState = yield* SubscriptionRef.make<ProviderInstallState>({
+          ...installState("codex", "0.117.0"),
+          version: "0.118.0",
+        });
+        const finishCodex = yield* Deferred.make<void>();
+        const startedCodex = yield* Deferred.make<void>();
+
+        const catalog = yield* makeCatalog();
+        const maintenance = yield* makeMaintenance(catalog, {
+          antigravity: {
+            managedDirectory: antigravityDir,
+            state: SubscriptionRef.get(antigravityState),
+            changes: SubscriptionRef.changes(antigravityState),
+            start: Effect.gen(function* () {
+              const running: ProviderInstallState = {
+                ...installState("antigravity", "1.5.21"),
+                operationId: "op-agy-1",
+                phase: "downloading",
+                version: "1.5.23",
+              };
+              yield* SubscriptionRef.set(antigravityState, running);
+              yield* Effect.forkIn(
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(startedAntigravity, undefined);
+                  yield* Deferred.await(finishAntigravity);
+                  yield* writeAntigravityRelease(newReleaseId, "1.5.23");
+                  yield* SubscriptionRef.set(antigravityState, {
+                    ...running,
+                    phase: "succeeded",
+                    installedVersion: "1.5.23",
+                    message: null,
+                  });
+                }),
+                testScope,
+              );
+              return running;
+            }),
+          },
+          codex: {
+            managedDirectory: codexDir,
+            state: SubscriptionRef.get(codexState),
+            changes: SubscriptionRef.changes(codexState),
+            start: Effect.gen(function* () {
+              const running: ProviderInstallState = {
+                ...installState("codex", "0.117.0"),
+                operationId: "op-codex-1",
+                phase: "downloading",
+                version: "0.118.0",
+              };
+              yield* SubscriptionRef.set(codexState, running);
+              yield* Effect.forkIn(
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(startedCodex, undefined);
+                  yield* Deferred.await(finishCodex);
+                  yield* writeCodexRelease("0.118.0");
+                  yield* SubscriptionRef.set(codexState, {
+                    ...running,
+                    phase: "succeeded",
+                    installedVersion: "0.118.0",
+                    message: null,
+                  });
+                }),
+                testScope,
+              );
+              return running;
+            }),
+          },
+        });
+
+        const antigravityFiber = yield* Effect.forkScoped(
+          maintenance.updateRuntime({ runtimeId: "antigravity", action: "update" }),
+        );
+        yield* Deferred.await(startedAntigravity);
+        yield* Deferred.succeed(finishAntigravity, undefined);
+        const antigravityResult = yield* Fiber.join(antigravityFiber);
+
+        expect(antigravityResult.previousVersion).toBe("1.5.21");
+        expect(antigravityResult.activeVersion).toBe("1.5.23");
+        const updatedAntigravity = antigravityResult.inventory.runtimes.find(
+          (runtime) => runtime.runtimeId === "antigravity",
+        );
+        expect(updatedAntigravity).toMatchObject({
+          activeVersion: "1.5.23",
+          latestVersion: "1.5.23",
+          updateAvailable: false,
+          canUpdate: false,
+        });
+
+        const codexFiber = yield* Effect.forkScoped(
+          maintenance.updateRuntime({ runtimeId: "codex", action: "update" }),
+        );
+        yield* Deferred.await(startedCodex);
+        yield* Deferred.succeed(finishCodex, undefined);
+        const codexResult = yield* Fiber.join(codexFiber);
+
+        expect(codexResult.previousVersion).toBe("0.117.0");
+        expect(codexResult.activeVersion).toBe("0.118.0");
+        const updatedCodex = codexResult.inventory.runtimes.find(
+          (runtime) => runtime.runtimeId === "codex",
+        );
+        expect(updatedCodex).toMatchObject({
+          activeVersion: "0.118.0",
+          latestVersion: "0.118.0",
+          updateAvailable: false,
+          canUpdate: false,
+        });
+      }).pipe(Effect.scoped, Effect.provide(harness({}))),
+  );
+
+  it.effect("fails updateRuntime when a background managed install fails or is cancelled", () =>
+    Effect.gen(function* () {
+      const testScope = yield* Effect.scope;
+      const antigravityState = yield* SubscriptionRef.make<ProviderInstallState>({
+        ...installState("antigravity", "1.5.21"),
+        version: "1.5.23",
+      });
+      const finishFailure = yield* Deferred.make<void>();
+      let attempt = 0;
+
+      const catalog = yield* makeCatalog();
+      const maintenance = yield* makeMaintenance(catalog, {
+        antigravity: {
+          state: SubscriptionRef.get(antigravityState),
+          changes: SubscriptionRef.changes(antigravityState),
+          start: Effect.gen(function* () {
+            attempt += 1;
+            const running: ProviderInstallState = {
+              ...installState("antigravity", "1.5.21"),
+              operationId: `op-fail-${attempt}`,
+              phase: "downloading",
+              version: "1.5.23",
+            };
+            yield* SubscriptionRef.set(antigravityState, running);
+            const currentAttempt = attempt;
+            yield* Effect.forkIn(
+              Effect.gen(function* () {
+                if (currentAttempt === 1) {
+                  yield* Deferred.await(finishFailure);
+                  yield* SubscriptionRef.set(antigravityState, {
+                    ...running,
+                    phase: "failed",
+                    message: "Checksum mismatch.",
+                  });
+                } else {
+                  yield* SubscriptionRef.set(antigravityState, {
+                    ...running,
+                    phase: "cancelled",
+                    message: "Installation cancelled. The previous runtime is unchanged.",
+                  });
+                }
+              }),
+              testScope,
+            );
+            return running;
+          }),
+        },
+      });
+
+      const failedFiber = yield* Effect.forkScoped(
+        maintenance.updateRuntime({ runtimeId: "antigravity", action: "update" }).pipe(Effect.flip),
+      );
+      yield* Deferred.succeed(finishFailure, undefined);
+      const failedError = yield* Fiber.join(failedFiber);
+      expect(failedError.operation).toBe("update");
+      expect(failedError.detail).toContain("Checksum mismatch.");
+
+      const cancelledError = yield* maintenance
+        .updateRuntime({ runtimeId: "antigravity", action: "update" })
+        .pipe(Effect.flip);
+      expect(cancelledError.operation).toBe("update");
+      expect(cancelledError.detail).toContain("Installation cancelled.");
+    }).pipe(Effect.scoped, Effect.provide(harness({}))),
   );
 });
