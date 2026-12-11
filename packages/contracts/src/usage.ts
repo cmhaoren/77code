@@ -18,6 +18,7 @@ export const UsageProviderKind = Schema.Literals([
   "muse",
   "dsh",
   "droid",
+  "minimax",
 ]);
 export type UsageProviderKind = typeof UsageProviderKind.Type;
 

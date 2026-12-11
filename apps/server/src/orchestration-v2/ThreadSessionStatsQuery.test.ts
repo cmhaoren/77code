@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -721,6 +722,110 @@ describe("ThreadSessionStatsQuery", () => {
       expect(result.decodeOutputTokens).toBe(60);
       expect(result.decodeDurationMs).toBe(2_000);
       expect(result.tokensPerSecond).toBe(30);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("enriches a MiniMax Code thread from its runtime-state SQLite ledger", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dataDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "thread-session-stats-minimax-",
+      });
+      const sessionId = "mvs_test_session_1";
+      const sqliteDir = path.join(dataDir, "v2", "sqlite");
+      yield* fileSystem.makeDirectory(sqliteDir, { recursive: true });
+      const db = new NodeSqlite.DatabaseSync(path.join(sqliteDir, "runtime-state.sqlite"));
+      try {
+        db.exec(`
+          CREATE TABLE local_runtime_token_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            agent_name TEXT NOT NULL,
+            framework_type TEXT NOT NULL,
+            turn_id TEXT,
+            model TEXT,
+            ts INTEGER NOT NULL,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            reasoning_tokens INTEGER NOT NULL,
+            cache_read_tokens INTEGER NOT NULL,
+            cache_write_tokens INTEGER NOT NULL,
+            cost_usd REAL,
+            raw TEXT
+          )
+        `);
+        db.prepare(`
+          INSERT INTO local_runtime_token_usage (
+            session_id, agent_name, framework_type, turn_id, model, ts,
+            input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd, raw
+          ) VALUES (?, 'mavis', 'pi-agent', 'turn-1', 'minimax/MiniMax-M4', 1000, 120, 80, 0, 280, 0, 0, NULL)
+        `).run(sessionId);
+      } finally {
+        db.close();
+      }
+
+      const result = yield* Effect.gen(function* () {
+        const query = yield* ThreadSessionStatsQuery;
+        return yield* query.getThreadSessionStats({ threadId: THREAD_ID });
+      }).pipe(
+        Effect.provide(
+          threadSessionStatsLayer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                Layer.mock(ThreadManagement.ThreadManagementService)({
+                  getThreadRecords: () =>
+                    Effect.succeed({
+                      thread: {
+                        id: THREAD_ID,
+                        activeProviderThreadId: ProviderThreadId.make("pt1"),
+                        worktreePath: null,
+                      },
+                      providerThreads: [
+                        providerThread("pt1", {
+                          nativeThreadRef: { nativeId: sessionId },
+                        }),
+                      ],
+                      providerTurns: [
+                        turn("turn-1", "pt1", {
+                          turnTokenUsage: {
+                            usageScope: "main_agent",
+                            usageStatus: "unavailable",
+                            hasSubagents: false,
+                          },
+                        }),
+                      ],
+                      turnItems: [],
+                    } as never),
+                }),
+                Layer.mock(ServerSettings.ServerSettingsService)({
+                  getSettings: Effect.succeed({
+                    providerInstances: {
+                      acpRegistry: {
+                        driver: "acpRegistry",
+                        enabled: true,
+                        config: { source: "registry", agentId: "minimax-code" },
+                        environment: [{ name: "MINIMAX_DATA_DIR", value: dataDir }],
+                      },
+                    },
+                  } as never),
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(result.tokenUsage).toEqual({
+        uncachedInputTokens: 120,
+        cacheReadTokens: 280,
+        cacheWriteTokens: 0,
+        outputTokens: 80,
+        reasoningTokens: 0,
+        totalTokens: 480,
+        cacheHitPercent: 70,
+      });
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

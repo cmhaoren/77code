@@ -218,6 +218,7 @@ import * as ServerSettings from "./serverSettings.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import * as DebrisAudit from "./debrisAudit/DebrisAuditService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
@@ -1599,6 +1600,7 @@ export const layerWsRpc = (
       const config = yield* ServerConfig.ServerConfig;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
+      const debrisAudit = yield* DebrisAudit.DebrisAuditService;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const secretResolver = yield* SecretResolver.SecretResolver;
@@ -2925,6 +2927,13 @@ export const layerWsRpc = (
           }),
         [WS_METHODS.serverRunStorageCleanup]: () => storageCleanup.runNow,
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
+        [WS_METHODS.serverDebrisScan]: (input) => debrisAudit.scan(input),
+        [WS_METHODS.serverDebrisPreview]: (input) => debrisAudit.preview(input),
+        [WS_METHODS.serverDebrisListQuarantine]: () => debrisAudit.listQuarantine,
+        [WS_METHODS.serverDebrisQuarantine]: (input) => debrisAudit.quarantine(input),
+        [WS_METHODS.serverDebrisMoveToAgentTmp]: (input) => debrisAudit.moveToAgentTmp(input),
+        [WS_METHODS.serverDebrisRestoreQuarantine]: (input) => debrisAudit.restoreQuarantine(input),
+        [WS_METHODS.serverDebrisPurgeQuarantine]: (input) => debrisAudit.purgeQuarantine(input),
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
         [WS_METHODS.peerLinksList]: (_input) =>

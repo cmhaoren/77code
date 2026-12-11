@@ -9,12 +9,18 @@ import {
 } from "./usageProviders";
 
 describe("PROVIDER_PRESENTATION", () => {
-  it("includes Factory Droid with its brand color and ACP registry identity", () => {
+  it("includes Factory Droid and MiniMax Code with their brand colors and ACP registry identities", () => {
     expect(PROVIDER_PRESENTATION.droid).toEqual({
       label: "Factory Droid",
       color: "#ee6018",
       driverKind: ProviderDriverKind.make("acpRegistry"),
       acpRegistryAgentId: "factory-droid",
+    });
+    expect(PROVIDER_PRESENTATION.minimax).toEqual({
+      label: "MiniMax Code",
+      color: "#e2167e",
+      driverKind: ProviderDriverKind.make("acpRegistry"),
+      acpRegistryAgentId: "minimax-code",
     });
   });
 });
@@ -95,11 +101,16 @@ describe("boundUsageProviders", () => {
               enabled: false,
               config: { source: "registry", agentId: "factory-droid" },
             },
+            [ProviderInstanceId.make("acp-minimax")]: {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              enabled: true,
+              config: { source: "registry", agentId: "minimax-code" },
+            },
           },
         },
       },
     ]);
 
-    expect(bound).toEqual(["codex", "dsh", "droid"]);
+    expect(bound).toEqual(["codex", "dsh", "droid", "minimax"]);
   });
 });

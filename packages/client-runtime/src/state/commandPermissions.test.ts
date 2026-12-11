@@ -154,6 +154,10 @@ describe("command permissions", () => {
 
   it.effect.each([
     { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverDebrisQuarantine, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverDebrisMoveToAgentTmp, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverDebrisRestoreQuarantine, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverDebrisPurgeQuarantine, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.workspaceAddTaskFolderRepository, scope: AuthSourceControlWriteScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },

@@ -46,6 +46,14 @@
     "./server/dshSessionUsage": {
       "types": "./src/server/dshSessionUsage.ts",
       "import": "./src/server/dshSessionUsage.ts"
+    },
+    "./server/minimaxIdentity": {
+      "types": "./src/server/minimaxIdentity.ts",
+      "import": "./src/server/minimaxIdentity.ts"
+    },
+    "./server/minimaxSessionUsage": {
+      "types": "./src/server/minimaxSessionUsage.ts",
+      "import": "./src/server/minimaxSessionUsage.ts"
     }
   },
   "scripts": {

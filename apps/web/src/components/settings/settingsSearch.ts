@@ -324,6 +324,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "storage-debris-audit",
+    title: msg("Workspace debris & quarantine"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "debris audit stray files non-deliverable agenttmp quarantine restore cleanup temp external agents",
+      ),
+    ],
+  },
+  {
     id: "project-defaults",
     title: msg("Project defaults and overrides"),
     to: "/settings/threads",

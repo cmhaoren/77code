@@ -4443,6 +4443,100 @@ describe("UsageService", () => {
           dshOnlySummary.sources.map((source) => source.fingerprint.provider),
           ["dsh"],
         );
+
+        // When MiniMax Code ACP is enabled, MiniMax scans its SQLite ledger and skips other ACP agents.
+        const minimaxSqliteDir = NodePath.join(home, "minimax-home", "v2", "sqlite");
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(minimaxSqliteDir, { recursive: true });
+          const db = new NodeSqlite.DatabaseSync(
+            NodePath.join(minimaxSqliteDir, "runtime-state.sqlite"),
+          );
+          try {
+            db.exec(`
+              CREATE TABLE local_runtime_token_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                framework_type TEXT NOT NULL,
+                turn_id TEXT,
+                model TEXT,
+                ts INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                reasoning_tokens INTEGER NOT NULL,
+                cache_read_tokens INTEGER NOT NULL,
+                cache_write_tokens INTEGER NOT NULL,
+                cost_usd REAL,
+                raw TEXT
+              )
+            `);
+            db.prepare(`
+              INSERT INTO local_runtime_token_usage (
+                session_id, agent_name, framework_type, turn_id, model, ts,
+                input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd, raw
+              ) VALUES (?, 'mavis', 'pi-agent', 'turn-1', 'minimax/MiniMax-M4', ?, 120, 45, 0, 300, 0, 0, NULL)
+            `).run("mvs_sess_1", Date.parse("2026-08-01T10:00:00Z"));
+          } finally {
+            db.close();
+          }
+        });
+
+        const minimaxOnlySummary = yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          return yield* service.readSummary({ ...WINDOW, boundProvidersOnly: true });
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-minimax-bound-only",
+              home,
+              onRatesFetch: () => {
+                fetchCalls += 1;
+              },
+              settings: {
+                providerInstances: {
+                  [ProviderInstanceId.make("claudeAgent")]: {
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    enabled: false,
+                  },
+                  [ProviderInstanceId.make("codex")]: {
+                    driver: ProviderDriverKind.make("codex"),
+                    enabled: false,
+                  },
+                  [ProviderInstanceId.make("acp-minimax")]: {
+                    driver: ProviderDriverKind.make("acpRegistry"),
+                    enabled: true,
+                    environment: [
+                      {
+                        name: "MINIMAX_DATA_DIR",
+                        value: NodePath.join(home, "minimax-home"),
+                        sensitive: false,
+                      },
+                    ],
+                    config: { source: "registry", agentId: "minimax-code" },
+                  },
+                },
+              },
+            }),
+          ),
+        );
+
+        assert.strictEqual(fetchCalls, 0);
+        assert.deepStrictEqual(
+          minimaxOnlySummary.buckets.map((bucket) => bucket.provider),
+          ["minimax"],
+        );
+        assert.deepStrictEqual(
+          minimaxOnlySummary.sources.map((source) => source.fingerprint.provider),
+          ["minimax"],
+        );
+        assert.deepStrictEqual(minimaxOnlySummary.buckets[0]?.totals, {
+          uncachedInputTokens: 120,
+          cachedInputTokens: 300,
+          cacheCreationTokens: 0,
+          outputTokens: 45,
+          reasoningTokens: 0,
+        });
       }),
   );
 });

@@ -13,6 +13,7 @@ export const PROVIDER_ORDER: readonly UsageProviderKind[] = [
   "muse",
   "dsh",
   "droid",
+  "minimax",
 ];
 
 export function usageProviderKind(driver: string): UsageProviderKind | null {
@@ -31,6 +32,7 @@ export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
   muse: "Muse Code",
   dsh: "DeepSeek Harness",
   droid: "Factory Droid",
+  minimax: "MiniMax Code",
 };
 
 export function useProviderColors(): Record<UsageProviderKind, string> {

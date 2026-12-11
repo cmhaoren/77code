@@ -85,7 +85,10 @@ it.effect.each(["openai", "xai"] as const)("sends only to %s using its own saved
     expect([...form.keys()].at(-1)).toBe("file");
     const wav = new DataView(yield* Effect.promise(() => (form.get("file") as Blob).arrayBuffer()));
     expect(wav.getUint32(24, true)).toBe(16_000);
-    expect(wav.getInt16(46, true)).toBe(16384);
+    expect(wav.byteLength).toBe(44 + (4_000 + 2 + 1_600) * 2);
+    expect(wav.getInt16(44, true)).toBe(0);
+    expect(wav.getInt16(44 + 4_000 * 2 + 2, true)).toBe(16384);
+    expect(wav.getInt16(wav.byteLength - 2, true)).toBe(0);
     upstream.mockResolvedValueOnce(new Response("sensitive upstream diagnostic", { status: 401 }));
     expect(yield* Effect.flip(transcribe())).toMatchObject({ provider, reason: "rejected-key" });
     yield* service.setKey(provider, null);
@@ -169,7 +172,7 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
     expect(body.models).toBeUndefined();
     const wav = Buffer.from(body.input_audio.data, "base64");
     expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
-    expect(wav.readInt16LE(46)).toBe(16384);
+    expect(wav.readInt16LE(44 + 4_000 * 2 + 2)).toBe(16384);
   }),
 );
 
@@ -257,7 +260,7 @@ it.effect(
       const text = yield* run({
         speechLanguage: "zh",
         speechCustomWords: [{ term: "77 Code", aliases: ["七七"] }],
-        speechHints: ["Gemini 3.5 Transcribe"],
+        speechHints: ["Gemini Transcribe 1"],
         speechRemoveFillerWords: true,
       });
       expect(text).toBe("你好，这是 77 Code 语音转写测试。");
@@ -283,20 +286,20 @@ it.effect(
         };
       };
       expect(body).toMatchObject({
-        model: "gemini-3.5-transcribe",
+        model: "gemini-transcribe-1",
         store: false,
         input: [{ type: "audio", mime_type: "audio/wav" }],
         generation_config: {
           transcription_config: {
             mode: "smart",
             language_codes: ["cmn-Hans-CN"],
-            custom_vocabulary: ["Gemini 3.5 Transcribe", "77 Code"],
+            custom_vocabulary: ["Gemini Transcribe 1", "77 Code"],
           },
         },
       });
       const wav = Buffer.from(body.input[0]!.data, "base64");
       expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
-      expect(wav.readInt16LE(46)).toBe(16384);
+      expect(wav.readInt16LE(44 + 4_000 * 2 + 2)).toBe(16384);
 
       // Verbatim mode when filler removal is disabled or a correction cue is configured; auto omits language_codes.
       yield* run({ speechLanguage: "auto", speechRemoveFillerWords: false });
@@ -448,7 +451,7 @@ it.effect(
       expect(dataUrl.startsWith("data:audio/wav;base64,")).toBe(true);
       const wav = Buffer.from(dataUrl.slice("data:audio/wav;base64,".length), "base64");
       expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
-      expect(wav.readInt16LE(46)).toBe(16384);
+      expect(wav.readInt16LE(44 + 4_000 * 2 + 2)).toBe(16384);
 
       // Personal Token Plan key (`tp-`) routes to token-plan-cn.xiaomimimo.com; unsupported language falls back to auto.
       yield* service.setKey("mimo", Redacted.make("tp-mimo-personal-fixture"));
@@ -590,7 +593,7 @@ it.effect(
       expect(dataUrl.startsWith("data:audio/wav;base64,")).toBe(true);
       const wav = Buffer.from(dataUrl.slice("data:audio/wav;base64,".length), "base64");
       expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
-      expect(wav.readInt16LE(46)).toBe(16384);
+      expect(wav.readInt16LE(44 + 4_000 * 2 + 2)).toBe(16384);
 
       // Standard key (`sk-`) routes to maas.qianwenaiapi.com; `auto` omits language_hints.
       yield* service.setKey("qianwen", Redacted.make("sk-qianwen-standard"));

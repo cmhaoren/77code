@@ -240,6 +240,7 @@ export const make = Effect.gen(function* () {
       threadAutoSettlement: true,
       storageCleanup: true,
       storageCleanupRun: true,
+      debrisAudit: true,
       databaseStorage: true,
       otlpEndpointCheck: true,
       secretSourceCheck: true,

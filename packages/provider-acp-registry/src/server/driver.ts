@@ -92,6 +92,7 @@ import { syncDshProfileProviders } from "./dshProfileSync.ts";
 import { type DshUsageLimitsResult, readDshUsageLimits } from "./dshUsageLimits.ts";
 import { droidUsageReader } from "./droidUsage.ts";
 import { dshUsageReader } from "./dshUsage.ts";
+import { minimaxUsageReader } from "./minimaxUsage.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
@@ -702,7 +703,7 @@ export const AcpRegistryDriver: ProviderDriver<
   },
   configSchema: AcpRegistrySettings,
   defaultConfig: () => decodeSettings({}),
-  usage: [dshUsageReader, droidUsageReader],
+  usage: [dshUsageReader, droidUsageReader, minimaxUsageReader],
   create: Effect.fn("AcpRegistryDriver.create")(function* ({
     instanceId,
     displayName,

@@ -400,6 +400,8 @@ export function applyServerSettingsPatch(
     backgroundActivityProfile,
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
+    // Shallow-merged below so array fields (extraScanDirectories, ignoredPaths) replace cleanly.
+    debrisAudit: debrisAuditPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
@@ -508,6 +510,14 @@ export function applyServerSettingsPatch(
     ...next,
     favorites,
     providerModelPreferences: nextModelPreferences,
+    ...(debrisAuditPatch === undefined
+      ? {}
+      : {
+          debrisAudit: {
+            ...current.debrisAudit,
+            ...debrisAuditPatch,
+          },
+        }),
     ...(worktreeCleanupPatch === undefined
       ? {}
       : {

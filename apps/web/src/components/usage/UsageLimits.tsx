@@ -421,10 +421,12 @@ export function UsageLimitsSection({
   );
   const hideDsh = hiddenProviders.has("dsh");
   const hideDroid = hiddenProviders.has("droid");
+  const hideMiniMax = hiddenProviders.has("minimax");
   const isVisible = (driver: ServerProvider["driver"], groupId: string | undefined): boolean => {
     if (driver === "acpRegistry") {
       if (groupId === "acpRegistry:deepseek-harness") return !hideDsh;
       if (groupId === "acpRegistry:factory-droid") return !hideDroid;
+      if (groupId === "acpRegistry:minimax-code") return !hideMiniMax;
       return true;
     }
     return !hiddenDrivers.has(driver);
@@ -433,7 +435,7 @@ export function UsageLimitsSection({
     [...presentations].flatMap(([id, presentation]) => {
       if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(id)) return [];
       const config = presentation.serverConfig;
-      if ((hiddenDrivers.size === 0 && !hideDsh && !hideDroid) || config === null) {
+      if ((hiddenDrivers.size === 0 && !hideDsh && !hideDroid && !hideMiniMax) || config === null) {
         return [[id, presentation] as const];
       }
       return [

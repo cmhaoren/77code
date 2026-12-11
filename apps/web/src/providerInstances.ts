@@ -161,6 +161,8 @@ export function applyProviderInstanceSettings(
 const DSH_BINARY_NAME = /^dsh(?:\.cmd|\.exe)?$/iu;
 const DSH_DESKTOP_EXE_NAME = /^deepseek harness(?:\.exe)?$/iu;
 const DSH_ENTRYPOINT_ARG = /(?:^|[\\/])@deepseek-ai[\\/]dsh(?:-desktop-host)?[\\/]/iu;
+const MINIMAX_BINARY_NAME = /^(?:minimax(?:-code)?|mcode)(?:\.cmd|\.exe|\.bat)?$/iu;
+const MINIMAX_ENTRYPOINT_ARG = /(?:^|[\\/])@minimax-ai[\\/]code[\\/]/iu;
 
 function executableBasename(commandPath: string): string {
   return commandPath.trim().split(/[\\/]/u).pop() ?? "";
@@ -183,6 +185,22 @@ export function isDeepSeekHarnessAcpConfig(config: unknown): boolean {
   return commandArgs.some((arg) => typeof arg === "string" && DSH_ENTRYPOINT_ARG.test(arg));
 }
 
+/**
+ * Detect local MiniMax Code commands: the `minimax-code` / `mcode` CLI or an
+ * unwrapped launch whose entrypoint lives under `@minimax-ai/code`.
+ */
+export function isMiniMaxCodeAcpConfig(config: unknown): boolean {
+  if (config === null || typeof config !== "object") return false;
+  const record = config as Readonly<Record<string, unknown>>;
+  const commandPath = typeof record.commandPath === "string" ? record.commandPath.trim() : "";
+  if (commandPath.length > 0 && MINIMAX_BINARY_NAME.test(executableBasename(commandPath))) {
+    return true;
+  }
+  const commandArgs = record.commandArgs;
+  if (!Array.isArray(commandArgs)) return false;
+  return commandArgs.some((arg) => typeof arg === "string" && MINIMAX_ENTRYPOINT_ARG.test(arg));
+}
+
 function applyProviderInstanceBranding(
   entry: ProviderInstanceEntry,
   settings: Pick<ServerSettings, "providerInstances">,
@@ -198,7 +216,11 @@ function applyProviderInstanceBranding(
   if (config?.source === "local") {
     return {
       ...entry,
-      acpRegistryAgentId: isDeepSeekHarnessAcpConfig(config) ? "deepseek-harness" : undefined,
+      acpRegistryAgentId: isDeepSeekHarnessAcpConfig(config)
+        ? "deepseek-harness"
+        : isMiniMaxCodeAcpConfig(config)
+          ? "minimax-code"
+          : undefined,
       acpRegistryIconUrl: undefined,
     };
   }

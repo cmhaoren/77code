@@ -1,8 +1,18 @@
+// Disable WebRTC AEC/NS/AGC so microphone startup convergence does not attenuate opening syllables.
+export const SPEECH_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+
 export async function requestMicrophone(
   microphoneId: string,
   signal?: AbortSignal,
 ): Promise<MediaStream> {
-  const constraints = { audio: microphoneId ? { deviceId: { exact: microphoneId } } : true };
+  const defaultConstraints: MediaStreamConstraints = { audio: { ...SPEECH_AUDIO_CONSTRAINTS } };
+  const constraints: MediaStreamConstraints = microphoneId
+    ? { audio: { ...SPEECH_AUDIO_CONSTRAINTS, deviceId: { exact: microphoneId } } }
+    : defaultConstraints;
   const open = async () => {
     let stream: MediaStream;
     try {
@@ -12,7 +22,7 @@ export async function requestMicrophone(
       if (!microphoneId || (name !== "OverconstrainedError" && name !== "NotFoundError"))
         throw error;
       signal?.throwIfAborted();
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia(defaultConstraints);
     }
     if (signal?.aborted) {
       stream.getTracks().forEach((track) => track.stop());

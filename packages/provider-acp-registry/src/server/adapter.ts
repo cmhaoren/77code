@@ -15,6 +15,11 @@ import {
   readDroidSessionUsage,
 } from "./droidSessionUsage.ts";
 import { diffDshSessionUsageToTurnTokenUsage, readDshSessionUsage } from "./dshSessionUsage.ts";
+import { isMiniMaxCodeInstance } from "./minimaxIdentity.ts";
+import {
+  diffMiniMaxSessionUsageToTurnTokenUsage,
+  readMiniMaxSessionUsage,
+} from "./minimaxSessionUsage.ts";
 import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
 import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
@@ -253,6 +258,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   );
   const registryAgentId = options.settings.source === "local" ? "" : options.settings.agentId;
   const isDsh = isDeepSeekHarnessInstance(options.settings);
+  const isMiniMax = isMiniMaxCodeInstance(options.settings);
   const startupKey =
     options.settings.source === "local" ? `local:${options.instanceId}` : registryAgentId;
   const isDevin = registryAgentId === "devin";
@@ -359,8 +365,8 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
                 ),
             ),
         }),
-    // Droid and DeepSeek Harness prompt responses carry no token totals; their session ledgers do.
-    ...(isDroid || isDsh
+    // Droid, DeepSeek Harness, and MiniMax Code prompt responses carry no token totals; their session ledgers do.
+    ...(isDroid || isDsh || isMiniMax
       ? {
           watchTurnTokenUsage: (input: { readonly sessionId: string; readonly cwd: string }) => {
             const readSnapshot = isDroid
@@ -369,14 +375,21 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
                   cwd: input.cwd,
                   environment: options.environment,
                 })
-              : readDshSessionUsage({
-                  sessionId: input.sessionId,
-                  cwd: input.cwd,
-                  environment: options.environment,
-                });
+              : isDsh
+                ? readDshSessionUsage({
+                    sessionId: input.sessionId,
+                    cwd: input.cwd,
+                    environment: options.environment,
+                  })
+                : readMiniMaxSessionUsage({
+                    sessionId: input.sessionId,
+                    environment: options.environment,
+                  });
             const diffSnapshot = isDroid
               ? diffDroidSessionUsageToTurnTokenUsage
-              : diffDshSessionUsageToTurnTokenUsage;
+              : isDsh
+                ? diffDshSessionUsageToTurnTokenUsage
+                : diffMiniMaxSessionUsageToTurnTokenUsage;
             return readSnapshot.pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),

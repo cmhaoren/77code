@@ -1596,6 +1596,44 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverRunStorageCleanup,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    debrisScan: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:debris-scan",
+      tag: WS_METHODS.serverDebrisScan,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    debrisPreview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:debris-preview",
+      tag: WS_METHODS.serverDebrisPreview,
+    }),
+    debrisListQuarantine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:debris-list-quarantine",
+      tag: WS_METHODS.serverDebrisListQuarantine,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    debrisQuarantineQuery: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:debris-quarantine-query",
+      tag: WS_METHODS.serverDebrisListQuarantine,
+    }),
+    debrisQuarantine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:debris-quarantine",
+      tag: WS_METHODS.serverDebrisQuarantine,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    debrisMoveToAgentTmp: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:debris-move-to-agenttmp",
+      tag: WS_METHODS.serverDebrisMoveToAgentTmp,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    debrisRestoreQuarantine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:debris-restore-quarantine",
+      tag: WS_METHODS.serverDebrisRestoreQuarantine,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    debrisPurgeQuarantine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:debris-purge-quarantine",
+      tag: WS_METHODS.serverDebrisPurgeQuarantine,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     prepareTriage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:prepare-triage",
       tag: WS_METHODS.serverPrepareTriage,

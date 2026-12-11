@@ -29,6 +29,8 @@ import {
 } from "@t3tools/provider-acp-registry/server/droidSessionUsage";
 import { readDshSessionUsage } from "@t3tools/provider-acp-registry/server/dshSessionUsage";
 import { isFactoryDroidInstance } from "@t3tools/provider-acp-registry/server/factoryUsageLimits";
+import { isMiniMaxCodeInstance } from "@t3tools/provider-acp-registry/server/minimaxIdentity";
+import { readMiniMaxSessionUsage } from "@t3tools/provider-acp-registry/server/minimaxSessionUsage";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -67,7 +69,8 @@ const decodeAcpRegistrySettings = Schema.decodeUnknownOption(AcpRegistrySettings
 
 /**
  * Usage a provider session ledger reports for one provider thread. Factory
- * Droid and DeepSeek Harness ledgers share the same cumulative counters.
+ * Droid, DeepSeek Harness, and MiniMax Code ledgers share the same cumulative
+ * counters.
  */
 export interface ThreadSessionDroidUsageFallback {
   readonly providerThreadId: ProviderThreadId;
@@ -674,7 +677,8 @@ const make = Effect.gen(function* () {
         if (Option.isNone(decodedSettings)) continue;
         const isDroid = isFactoryDroidInstance(decodedSettings.value);
         const isDsh = !isDroid && isDeepSeekHarnessInstance(decodedSettings.value);
-        if (!isDroid && !isDsh) continue;
+        const isMiniMax = !isDroid && !isDsh && isMiniMaxCodeInstance(decodedSettings.value);
+        if (!isDroid && !isDsh && !isMiniMax) continue;
         const environment = mergeInstanceEnvironment(instance.environment);
         const usage = yield* (
           isDroid
@@ -683,11 +687,16 @@ const make = Effect.gen(function* () {
                 cwd: records.thread.worktreePath ?? undefined,
                 environment,
               })
-            : readDshSessionUsage({
-                sessionId,
-                cwd: records.thread.worktreePath ?? undefined,
-                environment,
-              })
+            : isDsh
+              ? readDshSessionUsage({
+                  sessionId,
+                  cwd: records.thread.worktreePath ?? undefined,
+                  environment,
+                })
+              : readMiniMaxSessionUsage({
+                  sessionId,
+                  environment,
+                })
         ).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),

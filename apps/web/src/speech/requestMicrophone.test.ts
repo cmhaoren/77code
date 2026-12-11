@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vite-plus/test";
-import { requestMicrophone } from "./requestMicrophone";
+import { requestMicrophone, SPEECH_AUDIO_CONSTRAINTS } from "./requestMicrophone";
 
 function setup(input: {
   readonly getUserMedia: ReturnType<typeof vi.fn>;
@@ -34,7 +34,10 @@ it.each(["NotFoundError", "NotReadableError"])(
     const restartAudioService = vi.fn().mockResolvedValue(true);
     using _env = setup({ getUserMedia, restartAudioService });
     expect(await requestMicrophone("")).toBe(stream);
-    expect(getUserMedia.mock.calls).toEqual([[{ audio: true }], [{ audio: true }]]);
+    expect(getUserMedia.mock.calls).toEqual([
+      [{ audio: SPEECH_AUDIO_CONSTRAINTS }],
+      [{ audio: SPEECH_AUDIO_CONSTRAINTS }],
+    ]);
     expect(restartAudioService).toHaveBeenCalledOnce();
   },
 );
@@ -74,10 +77,10 @@ it("keeps the system-default fallback across one Linux audio recovery", async ()
   using _env = setup({ getUserMedia, restartAudioService });
   expect(await requestMicrophone("missing-mic")).toBe(stream);
   expect(getUserMedia.mock.calls).toEqual([
-    [{ audio: { deviceId: { exact: "missing-mic" } } }],
-    [{ audio: true }],
-    [{ audio: { deviceId: { exact: "missing-mic" } } }],
-    [{ audio: true }],
+    [{ audio: { ...SPEECH_AUDIO_CONSTRAINTS, deviceId: { exact: "missing-mic" } } }],
+    [{ audio: SPEECH_AUDIO_CONSTRAINTS }],
+    [{ audio: { ...SPEECH_AUDIO_CONSTRAINTS, deviceId: { exact: "missing-mic" } } }],
+    [{ audio: SPEECH_AUDIO_CONSTRAINTS }],
   ]);
   expect(restartAudioService).toHaveBeenCalledOnce();
 });

@@ -12,5 +12,6 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
     muse: "#0866ff",
     dsh: "#4d6bfe",
     droid: "#ee6018",
+    minimax: "#e2167e",
   };
 }

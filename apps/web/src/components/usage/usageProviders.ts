@@ -6,7 +6,7 @@ import {
   type UsageProviderKind,
 } from "@t3tools/contracts";
 
-import { isDeepSeekHarnessAcpConfig } from "../../providerInstances";
+import { isDeepSeekHarnessAcpConfig, isMiniMaxCodeAcpConfig } from "../../providerInstances";
 
 type UsageProviderPresentation = {
   readonly label: string;
@@ -66,6 +66,13 @@ export const PROVIDER_PRESENTATION = {
     driverKind: ProviderDriverKind.make("acpRegistry"),
     acpRegistryAgentId: "factory-droid",
   },
+  minimax: {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- provider brand name stays English
+    label: "MiniMax Code",
+    color: "#e2167e",
+    driverKind: ProviderDriverKind.make("acpRegistry"),
+    acpRegistryAgentId: "minimax-code",
+  },
 } satisfies Record<UsageProviderKind, UsageProviderPresentation>;
 
 export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];
@@ -79,12 +86,14 @@ const NON_ACP_PROVIDER_BY_DRIVER = new Map<ProviderDriverKind, UsageProviderKind
 
 const DSH_AGENT_ID_PATTERN = /^(?:deepseek-harness|dsh)$/iu;
 const DROID_BINARY_NAME_PATTERN = /^(?:factory-)?droid(?:\.exe|\.cmd|\.bat)?$/iu;
+const MINIMAX_AGENT_ID_PATTERN = /^(?:minimax-code|minimax|mcode)$/iu;
 
 function resolveAcpRegistryUsageProvider(config: unknown): UsageProviderKind | null {
   if (config === null || typeof config !== "object") return null;
   const record = config as Readonly<Record<string, unknown>>;
   if (record.source === "local") {
     if (isDeepSeekHarnessAcpConfig(record)) return "dsh";
+    if (isMiniMaxCodeAcpConfig(record)) return "minimax";
     const commandPath = typeof record.commandPath === "string" ? record.commandPath.trim() : "";
     const executable = commandPath.split(/[\\/]/u).pop() ?? "";
     return DROID_BINARY_NAME_PATTERN.test(executable) ? "droid" : null;
@@ -92,6 +101,7 @@ function resolveAcpRegistryUsageProvider(config: unknown): UsageProviderKind | n
   const agentId = typeof record.agentId === "string" ? record.agentId.trim() : "";
   if (agentId === "factory-droid") return "droid";
   if (DSH_AGENT_ID_PATTERN.test(agentId)) return "dsh";
+  if (MINIMAX_AGENT_ID_PATTERN.test(agentId)) return "minimax";
   return null;
 }
 
@@ -116,6 +126,7 @@ export function boundUsageProviders(
         const groupId = provider.usageLimits?.group?.id;
         if (groupId === "acpRegistry:factory-droid") bound.add("droid");
         else if (groupId === "acpRegistry:deepseek-harness") bound.add("dsh");
+        else if (groupId === "acpRegistry:minimax-code") bound.add("minimax");
         continue;
       }
       const kind = NON_ACP_PROVIDER_BY_DRIVER.get(provider.driver);

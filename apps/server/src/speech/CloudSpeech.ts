@@ -33,7 +33,7 @@ const endpoints = {
   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
   google: {
     url: "https://generativelanguage.googleapis.com/v1beta/interactions",
-    model: "gemini-3.5-transcribe",
+    model: "gemini-transcribe-1",
   },
   mimo: {
     url: "https://api.xiaomimimo.com/v1/chat/completions",
@@ -114,7 +114,7 @@ const QianwenAsrResponse = Schema.Struct({
     }),
   ),
 });
-// Maps short ISO codes from `cloudSpeechLanguages` to Gemini 3.5 Transcribe BCP-47 tags.
+// Maps short ISO codes from `cloudSpeechLanguages` to Gemini Transcribe 1 BCP-47 tags.
 const GOOGLE_LANGUAGE_CODES: Readonly<Record<string, string>> = {
   ar: "ar-EG",
   bg: "bg-BG",
@@ -232,8 +232,14 @@ function extractQianwenTranscript(response: typeof QianwenAsrResponse.Type): str
   return undefined;
 }
 
+// Pad cloud WAV uploads with brief silence so server-side VAD and audio-LLM framing do not clip onset/tail syllables.
+const CLOUD_WAV_LEADING_SILENCE_SAMPLES = 4_000;
+const CLOUD_WAV_TRAILING_SILENCE_SAMPLES = 1_600;
+
 function wave(samples: Float32Array) {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const totalSamples =
+    CLOUD_WAV_LEADING_SILENCE_SAMPLES + samples.length + CLOUD_WAV_TRAILING_SILENCE_SAMPLES;
+  const buffer = new ArrayBuffer(44 + totalSamples * 2);
   const view = new DataView(buffer);
   const tag = (at: number, value: string) =>
     new Uint8Array(buffer, at, 4).set(new TextEncoder().encode(value));
@@ -250,9 +256,10 @@ function wave(samples: Float32Array) {
   view.setUint16(34, 16, true);
   tag(36, "data");
   view.setUint32(40, buffer.byteLength - 44, true);
+  const dataOffset = 44 + CLOUD_WAV_LEADING_SILENCE_SAMPLES * 2;
   for (let index = 0; index < samples.length; index++) {
     const sample = samples[index]!;
-    view.setInt16(44 + index * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+    view.setInt16(dataOffset + index * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
   }
   return buffer;
 }

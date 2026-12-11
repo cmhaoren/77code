@@ -445,6 +445,22 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
+  DebrisAuditError,
+  DebrisAuditReport,
+  DebrisMoveToAgentTmpInput,
+  DebrisMoveToAgentTmpResult,
+  DebrisPreviewInput,
+  DebrisPreviewResult,
+  DebrisPurgeQuarantineInput,
+  DebrisPurgeQuarantineResult,
+  DebrisQuarantineInput,
+  DebrisQuarantineResult,
+  DebrisRestoreQuarantineInput,
+  DebrisRestoreQuarantineResult,
+  DebrisScanInput,
+  QuarantineListResult,
+} from "./debrisAudit.ts";
+import {
   ScheduledTaskDeleteInput,
   ScheduledTaskDeleteResult,
   ScheduledTaskError,
@@ -635,6 +651,13 @@ export const WS_METHODS = {
   serverRemoveKeybinding: "server.removeKeybinding",
   serverRunStorageCleanup: "server.runStorageCleanup",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
+  serverDebrisScan: "server.debrisScan",
+  serverDebrisPreview: "server.debrisPreview",
+  serverDebrisListQuarantine: "server.debrisListQuarantine",
+  serverDebrisQuarantine: "server.debrisQuarantine",
+  serverDebrisMoveToAgentTmp: "server.debrisMoveToAgentTmp",
+  serverDebrisRestoreQuarantine: "server.debrisRestoreQuarantine",
+  serverDebrisPurgeQuarantine: "server.debrisPurgeQuarantine",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   peerLinksList: "peerLinks.list",
@@ -998,6 +1021,41 @@ const WsServerGetStorageCleanupReportRpc = Rpc.make(WS_METHODS.serverGetStorageC
   success: Schema.NullOr(StorageCleanupReport),
   stream: true,
   error: EnvironmentAuthorizationError,
+});
+const WsServerDebrisScanRpc = Rpc.make(WS_METHODS.serverDebrisScan, {
+  payload: DebrisScanInput,
+  success: DebrisAuditReport,
+  error: Schema.Union([DebrisAuditError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+const WsServerDebrisPreviewRpc = Rpc.make(WS_METHODS.serverDebrisPreview, {
+  payload: DebrisPreviewInput,
+  success: DebrisPreviewResult,
+  error: Schema.Union([DebrisAuditError, EnvironmentAuthorizationError]),
+});
+const WsServerDebrisListQuarantineRpc = Rpc.make(WS_METHODS.serverDebrisListQuarantine, {
+  payload: Schema.Struct({}),
+  success: QuarantineListResult,
+  error: Schema.Union([DebrisAuditError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+const WsServerDebrisQuarantineRpc = Rpc.make(WS_METHODS.serverDebrisQuarantine, {
+  payload: DebrisQuarantineInput,
+  success: DebrisQuarantineResult,
+  error: Schema.Union([DebrisAuditError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+const WsServerDebrisMoveToAgentTmpRpc = Rpc.make(WS_METHODS.serverDebrisMoveToAgentTmp, {
+  payload: DebrisMoveToAgentTmpInput,
+  success: DebrisMoveToAgentTmpResult,
+  error: Schema.Union([DebrisAuditError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+const WsServerDebrisRestoreQuarantineRpc = Rpc.make(WS_METHODS.serverDebrisRestoreQuarantine, {
+  payload: DebrisRestoreQuarantineInput,
+  success: DebrisRestoreQuarantineResult,
+  error: Schema.Union([DebrisAuditError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+const WsServerDebrisPurgeQuarantineRpc = Rpc.make(WS_METHODS.serverDebrisPurgeQuarantine, {
+  payload: DebrisPurgeQuarantineInput,
+  success: DebrisPurgeQuarantineResult,
+  error: Schema.Union([DebrisAuditError, ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStorage, {
@@ -2652,6 +2710,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRemoveKeybindingRpc,
   WsServerRunStorageCleanupRpc,
   WsServerGetStorageCleanupReportRpc,
+  WsServerDebrisScanRpc,
+  WsServerDebrisPreviewRpc,
+  WsServerDebrisListQuarantineRpc,
+  WsServerDebrisQuarantineRpc,
+  WsServerDebrisMoveToAgentTmpRpc,
+  WsServerDebrisRestoreQuarantineRpc,
+  WsServerDebrisPurgeQuarantineRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,

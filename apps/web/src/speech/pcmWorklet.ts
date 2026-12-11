@@ -6,8 +6,13 @@ declare class AudioWorkletProcessor {
 }
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void;
 
+const PRE_ROLL_CAPACITY = 4_000;
+
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   private readonly resampler = new PcmResampler(sampleRate);
+  private readonly preRoll = new Float32Array(PRE_ROLL_CAPACITY);
+  private preRollWrite = 0;
+  private preRollLength = 0;
   private chunk = new Float32Array(8_000);
   private length = 0;
   private recording = false;
@@ -22,9 +27,14 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     super();
     this.meterOnly = options?.processorOptions?.meterOnly === true;
     this.port.onmessage = ({ data }) => {
-      if (data === "start") this.recording = true;
+      if (data === "start") {
+        this.recording = true;
+        if (!this.meterOnly) this.flushPreRoll();
+      }
       if (data === "stop") {
         this.recording = false;
+        this.preRollWrite = 0;
+        this.preRollLength = 0;
         if (!this.meterOnly && !this.flushed) this.append(this.resampler.flush());
         this.flushed = true;
         if (this.length) this.publish();
@@ -32,6 +42,26 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
         this.port.postMessage("stopped");
       }
     };
+  }
+
+  private appendPreRoll(pcm: Float32Array) {
+    for (const sample of pcm) {
+      this.preRoll[this.preRollWrite] = sample;
+      this.preRollWrite = (this.preRollWrite + 1) % PRE_ROLL_CAPACITY;
+      if (this.preRollLength < PRE_ROLL_CAPACITY) this.preRollLength++;
+    }
+  }
+
+  private flushPreRoll() {
+    if (this.preRollLength === 0) return;
+    const start = (this.preRollWrite - this.preRollLength + PRE_ROLL_CAPACITY) % PRE_ROLL_CAPACITY;
+    const first = Math.min(this.preRollLength, PRE_ROLL_CAPACITY - start);
+    this.append(this.preRoll.subarray(start, start + first));
+    if (first < this.preRollLength) {
+      this.append(this.preRoll.subarray(0, this.preRollLength - first));
+    }
+    this.preRollWrite = 0;
+    this.preRollLength = 0;
   }
 
   private publish() {
@@ -55,9 +85,16 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs: Float32Array[][]): boolean {
-    if (!this.recording) return true;
     const channels = inputs[0];
     if (!channels?.[0]) return true;
+    if (!this.recording) {
+      if (this.meterOnly || this.flushed) return true;
+      const mono = new Float32Array(channels[0].length);
+      for (const channel of channels)
+        for (let i = 0; i < mono.length; i++) mono[i]! += channel[i]! / channels.length;
+      this.appendPreRoll(this.resampler.push(mono));
+      return true;
+    }
     const mono = new Float32Array(channels[0].length);
     for (const channel of channels)
       for (let i = 0; i < mono.length; i++) mono[i]! += channel[i]! / channels.length;
