@@ -453,11 +453,38 @@ const runProbe = Effect.fn("runProbe")(function* (
   );
 });
 
+const OutdatedPackageEntry = Schema.Struct({
+  latest: Schema.optional(Schema.NullOr(Schema.String)),
+  dependent: Schema.optional(Schema.NullOr(Schema.String)),
+});
+type OutdatedPackageEntry = typeof OutdatedPackageEntry.Type;
+const OutdatedPackageValue = Schema.Union([
+  OutdatedPackageEntry,
+  Schema.Array(OutdatedPackageEntry),
+]);
 const decodeOutdated = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Record(Schema.String, Schema.Struct({ latest: Schema.optional(Schema.String) })),
-  ),
+  Schema.fromJsonString(Schema.Record(Schema.String, OutdatedPackageValue)),
 );
+
+function isOutdatedPackageEntryArray(
+  entry: OutdatedPackageEntry | ReadonlyArray<OutdatedPackageEntry>,
+): entry is ReadonlyArray<OutdatedPackageEntry> {
+  return Array.isArray(entry);
+}
+
+function outdatedLatestVersion(
+  entry: OutdatedPackageEntry | ReadonlyArray<OutdatedPackageEntry> | undefined,
+): string | null {
+  if (!entry) return null;
+  if (!isOutdatedPackageEntryArray(entry)) return nonEmptyString(entry.latest);
+  // npm emits an array when a package exists both at top level (`dependent: "npm"`) and nested under another global.
+  const topLevel = entry.find((candidate) => candidate.dependent === "npm");
+  return (
+    nonEmptyString(topLevel?.latest) ??
+    entry.map((candidate) => nonEmptyString(candidate.latest)).find((value) => value !== null) ??
+    null
+  );
+}
 const GlobalPackageList = Schema.Struct({
   dependencies: Schema.optional(
     Schema.Record(Schema.String, Schema.Struct({ version: Schema.optional(Schema.String) })),
@@ -488,7 +515,7 @@ const resolvePnpmGlobalLatestVersion = Effect.fn("resolvePnpmGlobalLatestVersion
   );
   const outdatedEntries = outdated ? Option.getOrUndefined(decodeOutdated(outdated)) : undefined;
   if (!outdatedEntries) return null;
-  const latest = nonEmptyString(outdatedEntries[packageName]?.latest);
+  const latest = outdatedLatestVersion(outdatedEntries[packageName]);
   if (latest) return latest;
   // An empty result means the installed version is still the eligible release.
   const listed = yield* runProbe(
@@ -542,7 +569,7 @@ const runNpmGlobalLatestVersions = Effect.fn("runNpmGlobalLatestVersions")(funct
   // npm prints failures such as an unreachable registry as `{"error": ...}`, also exiting 1.
   if (!outdatedEntries || "error" in outdatedEntries) return versions;
   for (const name of packageNames) {
-    versions.set(name, nonEmptyString(outdatedEntries[name]?.latest));
+    versions.set(name, outdatedLatestVersion(outdatedEntries[name]));
   }
   // An empty result means the installed version is still the eligible release.
   const current = packageNames.filter((name) => versions.get(name) === null);

@@ -17,28 +17,58 @@ export interface ComposerTodoBarSelection {
   readonly signature: string;
 }
 
+const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const TERMINAL_ABORTED_RUN_STATUSES = new Set(["failed", "cancelled", "interrupted"]);
 
-function latestRunFrom(
-  runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "status">>,
-): Pick<OrchestrationV2Run, "id" | "ordinal" | "status"> | null {
-  let latest: Pick<OrchestrationV2Run, "id" | "ordinal" | "status"> | null = null;
+type TodoBarRunSummary = Pick<OrchestrationV2Run, "id" | "ordinal" | "status"> & {
+  readonly startedAt?: OrchestrationV2Run["startedAt"] | undefined;
+};
+
+function effectiveRunFrom(
+  runs: ReadonlyArray<TodoBarRunSummary>,
+  activeRunId: RunId | null | undefined,
+): TodoBarRunSummary | null {
+  if (activeRunId != null) {
+    const active = runs.find((run) => run.id === activeRunId);
+    if (active !== undefined) return active;
+  }
+
+  let latestActive: TodoBarRunSummary | null = null;
+  let latestStarted: TodoBarRunSummary | null = null;
+  let latestAny: TodoBarRunSummary | null = null;
+
   for (const run of runs) {
-    if (latest === null || run.ordinal >= latest.ordinal) {
-      latest = run;
+    if (latestAny === null || run.ordinal >= latestAny.ordinal) {
+      latestAny = run;
+    }
+    if (ACTIVE_RUN_STATUSES.has(run.status)) {
+      if (latestActive === null || run.ordinal >= latestActive.ordinal) {
+        latestActive = run;
+      }
+      continue;
+    }
+    // Skip queued runs and cancelled queued runs that never actually started;
+    // they must not hide the active or last-executed turn's checklist.
+    if (run.status === "queued" || (run.status === "cancelled" && run.startedAt === null)) {
+      continue;
+    }
+    if (latestStarted === null || run.ordinal >= latestStarted.ordinal) {
+      latestStarted = run;
     }
   }
-  return latest;
+
+  return latestActive ?? latestStarted ?? latestAny;
 }
 
 /**
- * Selects the todo list to dock above the composer for the thread's latest turn.
+ * Selects the todo list to dock above the composer for the thread's active or latest executed turn.
  * Shows while the turn is running/waiting or while incomplete steps remain after a normal stop,
  * and hides automatically once the turn ends with every step completed.
  */
 export function selectActiveComposerTodoBar(input: {
   readonly plans: ReadonlyArray<OrchestrationV2PlanArtifact>;
-  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "status">>;
+  readonly runs: ReadonlyArray<TodoBarRunSummary>;
+  readonly activeRunId?: RunId | null | undefined;
   readonly isWorking: boolean;
   readonly hasPendingInteraction: boolean;
 }): ComposerTodoBarSelection | null {
@@ -48,10 +78,10 @@ export function selectActiveComposerTodoBar(input: {
   );
   if (todoPlans.length === 0) return null;
 
-  const latestRun = latestRunFrom(input.runs);
+  const effectiveRun = effectiveRunFrom(input.runs, input.activeRunId);
   let candidate: Extract<OrchestrationV2PlanArtifact, { readonly kind: "todo_list" }> | undefined;
-  if (latestRun !== null) {
-    candidate = todoPlans.findLast((plan) => plan.runId === latestRun.id);
+  if (effectiveRun !== null) {
+    candidate = todoPlans.findLast((plan) => plan.runId === effectiveRun.id);
   }
   if (candidate === undefined && (input.isWorking || input.hasPendingInteraction)) {
     candidate = todoPlans.findLast((plan) => plan.runId === null && plan.status === "active");
@@ -65,7 +95,7 @@ export function selectActiveComposerTodoBar(input: {
 
   if (!turnActive) {
     if (allCompleted) return null;
-    if (latestRun !== null && TERMINAL_ABORTED_RUN_STATUSES.has(latestRun.status)) {
+    if (effectiveRun !== null && TERMINAL_ABORTED_RUN_STATUSES.has(effectiveRun.status)) {
       return null;
     }
   }

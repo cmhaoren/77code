@@ -116,6 +116,57 @@ describe("selectActiveComposerTodoBar", () => {
     expect(waiting?.planId).toBe(PlanId.make("plan-1"));
   });
 
+  it("keeps showing the active run's todo list when a later queued run is pending or cancelled without starting", () => {
+    const run10Plan = todoPlan({
+      id: "plan-10",
+      runId: "run-10",
+      steps: [
+        { id: "1", text: "Sync assets", status: "completed" },
+        { id: "2", text: "Build preview", status: "running" },
+      ],
+    });
+
+    const withCancelledQueued = selectActiveComposerTodoBar({
+      plans: [run10Plan],
+      runs: [
+        { id: RunId.make("run-10"), ordinal: 10, status: "running", startedAt: null },
+        { id: RunId.make("run-11"), ordinal: 11, status: "cancelled", startedAt: null },
+      ],
+      activeRunId: RunId.make("run-10"),
+      isWorking: true,
+      hasPendingInteraction: false,
+    });
+    expect(withCancelledQueued?.planId).toBe(PlanId.make("plan-10"));
+    expect(withCancelledQueued?.currentStep?.text).toBe("Build preview");
+
+    const withQueuedFollowUp = selectActiveComposerTodoBar({
+      plans: [run10Plan],
+      runs: [
+        { id: RunId.make("run-10"), ordinal: 10, status: "running", startedAt: null },
+        { id: RunId.make("run-11"), ordinal: 11, status: "queued", startedAt: null },
+      ],
+      isWorking: true,
+      hasPendingInteraction: false,
+    });
+    expect(withQueuedFollowUp?.planId).toBe(PlanId.make("plan-10"));
+
+    const afterRun10StoppedWithCancelledQueue = selectActiveComposerTodoBar({
+      plans: [run10Plan],
+      runs: [
+        {
+          id: RunId.make("run-10"),
+          ordinal: 10,
+          status: "completed",
+          startedAt: undefined,
+        },
+        { id: RunId.make("run-11"), ordinal: 11, status: "cancelled", startedAt: null },
+      ],
+      isWorking: false,
+      hasPendingInteraction: false,
+    });
+    expect(afterRun10StoppedWithCancelledQueue?.planId).toBe(PlanId.make("plan-10"));
+  });
+
   it("hides stale todo lists from earlier runs, aborted runs, superseded plans, or proposed plans", () => {
     const olderRunPlan = todoPlan({
       id: "plan-old",

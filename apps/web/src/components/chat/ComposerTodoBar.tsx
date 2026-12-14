@@ -45,6 +45,7 @@ export function ComposerTodoBar(props: ComposerTodoBarProps) {
     ? selectActiveComposerTodoBar({
         plans: projection.projection.plans,
         runs: projection.projection.runs,
+        activeRunId: props.activeThread?.runtime?.activeRunId ?? null,
         isWorking,
         hasPendingInteraction: props.hasPendingInteraction,
       })

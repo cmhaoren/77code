@@ -107,6 +107,7 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
   ["CODEX_HOME path", msg("CODEX_HOME path")],
   ["Shadow home path", msg("Shadow home path")],
   ["Launch arguments", msg("Launch arguments")],
+  ["Persistent mode", msg("Persistent mode")],
   ["CLAUDE_CONFIG_DIR path", msg("CLAUDE_CONFIG_DIR path")],
   ["Auto-compact after", msg("Auto-compact after")],
   ["Compact idle threads", msg("Compact idle threads")],
@@ -138,6 +139,12 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
   [
     "Additional CLI arguments passed to codex app-server on session start.",
     msg("Additional CLI arguments passed to codex app-server on session start."),
+  ],
+  [
+    "Show the Persistent reasoning level on supported Codex models for long-running tasks. May reach usage limits sooner.",
+    msg(
+      "Show the Persistent reasoning level on supported Codex models for long-running tasks. May reach usage limits sooner.",
+    ),
   ],
   [
     "Path to the Claude binary used by this instance.",

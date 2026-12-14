@@ -25,11 +25,14 @@ describe("resolveEffortGlyph", () => {
     });
   });
 
-  it("names Max and Default instead of drawing them", () => {
+  it("names Max, Persistent, and Default instead of drawing them", () => {
     expect(resolveEffortGlyph(claude, "max")?.special).toBe("Max");
     const reported = descriptor(["default", "low", "medium", "high", "xhigh", "max"]);
     expect(resolveEffortGlyph(reported, "default")?.special).toBe("Default");
     expect(resolveEffortGlyph(reported, "low")).toMatchObject({ count: 4, filled: 1 });
+    const codex = descriptor(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+    expect(resolveEffortGlyph(codex, "persistent")?.special).toBe("Persistent");
+    expect(resolveEffortGlyph(codex, "ultra")).toMatchObject({ count: 5, filled: 5 });
   });
 
   it("names Ultracode and Ultrathink instead of drawing a level", () => {

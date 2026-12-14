@@ -119,7 +119,10 @@ import {
   threadSteersDuringCompaction,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
-import { compactionBlocksSteering } from "@t3tools/client-runtime/state/composer-dispatch";
+import {
+  compactionBlocksSteering,
+  persistentModeBlocksSteering,
+} from "@t3tools/client-runtime/state/composer-dispatch";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
 import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
@@ -1565,12 +1568,19 @@ export default function ChatView(props: ChatViewProps) {
   const isCompacting =
     (isSendBusy || phase === "connecting" || phase === "running") &&
     (compactionRunning || compactCommandIsActive);
+  const activeServerRun = serverProjection?.runs.find(
+    (run) => run.id === activeRuntime?.activeRunId,
+  );
   const compactionBlocksSteer = compactionBlocksSteering({
     compactCommandIsActive,
     compactionRunning,
     steersDuringCompaction: threadSteersDuringCompaction(serverProjection),
-    run: serverProjection?.runs.find((run) => run.id === activeRuntime?.activeRunId),
+    run: activeServerRun,
     messages: serverProjection?.messages,
+  });
+  const persistentBlocksSteer = persistentModeBlocksSteering({
+    driver: activeProviderThread?.driver,
+    options: (activeServerRun?.modelSelection ?? serverProjection?.thread.modelSelection)?.options,
   });
   const isWorking = deriveTimelineWorking({
     phase,
@@ -3977,7 +3987,7 @@ export default function ChatView(props: ChatViewProps) {
                                   isLocalDraftThread && activeProject === null
                                 }
                                 phase={phase}
-                                canSteer={!compactionBlocksSteer}
+                                canSteer={!compactionBlocksSteer && !persistentBlocksSteer}
                                 canInterrupt={canInterruptRunningThread}
                                 isSendBusy={
                                   (isSendBusy && !sendQueuesBehindSetup) ||

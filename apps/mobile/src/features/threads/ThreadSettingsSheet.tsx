@@ -1,6 +1,8 @@
 import {
+  formatPersistentDurationMinutes,
   getPromptControlledTraits,
   getTraitSelectChange,
+  visibleProviderOptionDescriptors,
 } from "@t3tools/client-runtime/model-traits";
 import { T, useGT, useLocale, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -25,8 +27,15 @@ import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import {
+  CODEX_PERSISTENT_DURATION_DEFAULT,
+  CODEX_PERSISTENT_DURATION_MAX_MINUTES,
+  CODEX_PERSISTENT_DURATION_MIN_MINUTES,
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
+  CODEX_PERSISTENT_DURATION_PRESETS,
+  CODEX_PERSISTENT_EFFORT,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
+  parseCodexPersistentDurationMinutes,
 } from "@t3tools/shared/model";
 import {
   useNavigation,
@@ -58,7 +67,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { AppBar } from "../../components/ui/AppBar";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
@@ -996,8 +1005,37 @@ function ThreadSettingsOptionsItem(props: {
         className="mx-4 overflow-hidden rounded-2xl bg-grouped-card"
         layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
       >
-        {session.displayedDescriptors.map((descriptor) => {
+        {visibleProviderOptionDescriptors(
+          session.displayedDescriptors,
+          session.displayedModelSelection,
+          session.reportedModelSelection,
+        ).map((descriptor) => {
           if (descriptor.type === "select") {
+            const label =
+              descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID
+                ? gt("Work duration")
+                : descriptor.label;
+            const rawValue = getProviderOptionCurrentValue(
+              descriptor,
+              session.displayedModelSelection,
+              session.reportedModelSelection,
+            );
+            const displayValue =
+              session.promptTraits.ultrathinkPromptControlled &&
+              descriptor.id === session.promptTraits.primarySelectDescriptor?.id
+                ? "Ultrathink"
+                : descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID &&
+                    typeof rawValue === "string"
+                  ? (formatPersistentDurationMinutes(rawValue, m) ?? undefined)
+                  : descriptor.id === "reasoningEffort" && rawValue === CODEX_PERSISTENT_EFFORT
+                    ? gt("Persistent", {
+                        $context: "Codex reasoning effort level for long-running tasks",
+                      })
+                    : getProviderOptionCurrentLabel(
+                        descriptor,
+                        session.displayedModelSelection,
+                        session.reportedModelSelection,
+                      );
             return (
               <Animated.View
                 key={descriptor.id}
@@ -1008,17 +1046,8 @@ function ThreadSettingsOptionsItem(props: {
                 layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
               >
                 <DisclosureRow
-                  label={descriptor.label}
-                  value={
-                    session.promptTraits.ultrathinkPromptControlled &&
-                    descriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                      ? "Ultrathink"
-                      : getProviderOptionCurrentLabel(
-                          descriptor,
-                          session.displayedModelSelection,
-                          session.reportedModelSelection,
-                        )
-                  }
+                  label={label}
+                  value={displayValue}
                   onPress={() => props.onOpenSubmenu({ kind: "descriptor", id: descriptor.id })}
                 />
               </Animated.View>
@@ -1230,6 +1259,37 @@ function ThreadSettingsChoiceContent(props: {
         )
       : undefined;
 
+  const isPersistentDuration = activeDescriptor?.id === CODEX_PERSISTENT_DURATION_OPTION_ID;
+  const currentDurationValue =
+    isPersistentDuration && activeDescriptor?.type === "select"
+      ? getProviderOptionCurrentValue(
+          activeDescriptor,
+          session.displayedModelSelection,
+          session.reportedModelSelection,
+        )
+      : undefined;
+  const initialCustomMinutes =
+    typeof currentDurationValue === "string" &&
+    currentDurationValue !== CODEX_PERSISTENT_DURATION_DEFAULT &&
+    !(CODEX_PERSISTENT_DURATION_PRESETS as ReadonlyArray<string>).includes(currentDurationValue)
+      ? currentDurationValue
+      : "";
+  const [customMinutesDraft, setCustomMinutesDraft] = useState(initialCustomMinutes);
+  const [customMinutesInvalid, setCustomMinutesInvalid] = useState(false);
+
+  const commitCustomMinutes = () => {
+    if (!activeDescriptor) return;
+    const minutes = parseCodexPersistentDurationMinutes(customMinutesDraft);
+    if (minutes === null) {
+      setCustomMinutesInvalid(true);
+      return;
+    }
+    setCustomMinutesInvalid(false);
+    void Haptics.selectionAsync();
+    session.applyOptionChange(activeDescriptor.id, String(minutes));
+    props.onSelected();
+  };
+
   const submenuContent =
     props.submenu.kind === "runtime"
       ? {
@@ -1250,7 +1310,15 @@ function ThreadSettingsChoiceContent(props: {
         ? {
             rows: selectableChoices(activeDescriptor).map((choice) => ({
               id: choice.id,
-              label: choice.label,
+              label:
+                activeDescriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID
+                  ? (formatPersistentDurationMinutes(choice.id, m) ?? choice.label)
+                  : activeDescriptor.id === "reasoningEffort" &&
+                      choice.id === CODEX_PERSISTENT_EFFORT
+                    ? gt("Persistent", {
+                        $context: "Codex reasoning effort level for long-running tasks",
+                      })
+                    : choice.label,
               description: choice.description,
               disabled: false,
               selected:
@@ -1313,6 +1381,49 @@ function ThreadSettingsChoiceContent(props: {
           />
         ))}
       </View>
+      {isPersistentDuration ? (
+        <View className="mt-4 overflow-hidden rounded-2xl bg-grouped-card p-4">
+          <Text className="mb-2 text-xs font-t3-medium text-foreground-muted">
+            {gt("Custom (min)")}
+          </Text>
+          <View className="flex-row items-center gap-2">
+            <AppTextInput
+              accessibilityLabel={gt("Custom work duration in minutes")}
+              className="flex-1 rounded-xl border border-border-subtle bg-sheet px-3 py-2 text-sm text-foreground"
+              keyboardType="number-pad"
+              maxLength={5}
+              placeholder={gt("e.g. 45")}
+              returnKeyType="done"
+              value={customMinutesDraft}
+              onChangeText={(text) => {
+                setCustomMinutesDraft(text.replace(/[^\d]/g, ""));
+                if (customMinutesInvalid) setCustomMinutesInvalid(false);
+              }}
+              onSubmitEditing={commitCustomMinutes}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Apply custom duration")}
+              disabled={customMinutesDraft.trim().length === 0}
+              onPress={commitCustomMinutes}
+              className={cn(
+                "rounded-xl bg-accent px-3.5 py-2",
+                customMinutesDraft.trim().length === 0 && "opacity-40",
+              )}
+            >
+              <Text className="text-sm font-t3-medium text-accent-foreground">{gt("Apply")}</Text>
+            </Pressable>
+          </View>
+          {customMinutesInvalid ? (
+            <Text className="mt-1.5 text-xs text-destructive">
+              {gt("Enter {min}–{max} minutes.", {
+                min: CODEX_PERSISTENT_DURATION_MIN_MINUTES,
+                max: CODEX_PERSISTENT_DURATION_MAX_MINUTES,
+              })}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
     </ScrollView>
   );
 }

@@ -328,6 +328,91 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
     }),
   );
+
+  it.effect(
+    "injects persistent work duration context only when persistent effort and minutes are set",
+    () =>
+      Effect.gen(function* () {
+        const policy = {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: null,
+        } as const;
+        const base = {
+          nativeThreadId: "native-persistent-duration",
+          codexInput: [{ type: "text" as const, text: "keep refining this module" }],
+          runtimePolicy: policy,
+        };
+        const persistentWithDuration = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          ...base,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+            options: [
+              { id: "reasoningEffort", value: "persistent" },
+              { id: "persistentDurationMinutes", value: "45" },
+            ],
+          },
+        });
+        assert.equal(persistentWithDuration.effort, "persistent");
+        assert.equal(
+          persistentWithDuration.collaborationMode?.settings.reasoning_effort,
+          "persistent",
+        );
+        const durationNote =
+          persistentWithDuration.additionalContext?.["t3_code_persistent_duration"];
+        assert.equal(durationNote?.kind, "application");
+        assert.include(durationNote?.value ?? "", "45 minutes");
+        assert.include(durationNote?.value ?? "", "clock.curr_time");
+
+        const persistentUnlimited = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          ...base,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+            options: [
+              { id: "reasoningEffort", value: "persistent" },
+              { id: "persistentDurationMinutes", value: "default" },
+            ],
+          },
+        });
+        assert.isUndefined(persistentUnlimited.additionalContext?.["t3_code_persistent_duration"]);
+
+        const nonPersistent = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          ...base,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+            options: [
+              { id: "reasoningEffort", value: "high" },
+              { id: "persistentDurationMinutes", value: "60" },
+            ],
+          },
+        });
+        assert.isUndefined(nonPersistent.additionalContext?.["t3_code_persistent_duration"]);
+
+        assert.isTrue(
+          CodexAdapterV2.canReuseCodexContextUsage(
+            {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6.3-astra",
+              options: [
+                { id: "reasoningEffort", value: "persistent" },
+                { id: "persistentDurationMinutes", value: "30" },
+              ],
+            },
+            {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6.3-astra",
+              options: [
+                { id: "reasoningEffort", value: "persistent" },
+                { id: "persistentDurationMinutes", value: "90" },
+              ],
+            },
+          ),
+        );
+      }),
+  );
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {

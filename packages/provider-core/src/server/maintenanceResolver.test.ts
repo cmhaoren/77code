@@ -1447,6 +1447,31 @@ it.layer(
       status: "unknown",
       latestVersion: null,
     },
+    {
+      case: "the eligible release when another global package returns nested array entries",
+      outdated: {
+        "@example/other-tool": [
+          { current: "1.0.0", latest: "2.0.0", dependent: "@example/wrapper" },
+          { current: "1.0.0", latest: "2.0.0", dependent: "npm" },
+        ],
+        "@example/package-tool": { current: "1.0.0", wanted: "1.1.0", latest: "1.1.0" },
+      },
+      exitCode: 1,
+      status: "behind_latest",
+      latestVersion: "1.1.0",
+    },
+    {
+      case: "the top-level npm entry when the package itself returns nested array entries",
+      outdated: {
+        "@example/package-tool": [
+          { current: "0.9.0", latest: "0.9.5", dependent: "@example/wrapper" },
+          { current: "1.0.0", latest: "1.2.0", dependent: "npm" },
+        ],
+      },
+      exitCode: 1,
+      status: "behind_latest",
+      latestVersion: "1.2.0",
+    },
   ])(
     "advertises $case for npm-global installs",
     (fixture) =>
@@ -1508,6 +1533,73 @@ it.layer(
         });
       }),
     { skip: !symlinksSupported || windowsHost },
+  );
+
+  it.effect(
+    "decodes npm outdated array entries for Windows npm-global shims without losing sibling latest versions",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-npm-win-outdated-array");
+        const npmBinDir = NodePath.join(tempDir, "npm-bin");
+        const npmCmdPath = NodePath.join(npmBinDir, "npm.cmd");
+        NodeFS.mkdirSync(npmBinDir, { recursive: true });
+        NodeFS.writeFileSync(npmCmdPath, "@ECHO off\r\n");
+        const shimPath = NodePath.join(tempDir, "package-tool.cmd");
+        NodeFS.writeFileSync(shimPath, "@ECHO off\r\n");
+        const pkgDir = NodePath.join(tempDir, "node_modules", "@example", "package-tool");
+        NodeFS.mkdirSync(pkgDir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(pkgDir, "package.json"), "{}");
+
+        const capabilities = yield* resolvePackageManagedProviderMaintenance(
+          {
+            provider: driver("packageTool"),
+            npmPackageName: "@example/package-tool",
+            nativeUpdate: null,
+          },
+          {
+            binaryPath: "package-tool",
+            resolvedCommandPath: shimPath,
+            realCommandPath: shimPath,
+            env: { PATH: npmBinDir },
+            platform: "win32",
+          },
+        ).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(HostProcess.Environment, { PATH: npmBinDir }),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            stdoutSpawner(
+              () =>
+                JSON.stringify({
+                  "@example/sibling": [
+                    { current: "1.0.0", latest: "1.1.0", dependent: "@example/wrapper" },
+                    { current: "1.0.0", latest: "1.1.0", dependent: "npm" },
+                  ],
+                  "@example/package-tool": {
+                    current: "1.0.0",
+                    wanted: "1.2.0",
+                    latest: "1.2.0",
+                    dependent: "npm",
+                  },
+                }),
+              () => 1,
+            ),
+          ),
+        );
+
+        const latest = yield* resolveLatestProviderVersion(capabilities).pipe(
+          Effect.provideServiceEffect(
+            ProviderLatestVersions.ProviderLatestVersions,
+            ProviderLatestVersions.make(),
+          ),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("npm outdated should answer without public npm")),
+          ),
+        );
+
+        expect(latest).toBe("1.2.0");
+      }),
   );
 
   it.effect(

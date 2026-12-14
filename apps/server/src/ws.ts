@@ -3968,6 +3968,9 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+    const sharedProviderMaintenanceRunner = yield* Effect.serviceOption(
+      ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+    );
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -4052,7 +4055,13 @@ export const layer = Layer.unwrap(
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
               Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
-              Layer.provide(ProviderMaintenanceRunner.layer),
+              Layer.provide(
+                Option.match(sharedProviderMaintenanceRunner, {
+                  onNone: () => ProviderMaintenanceRunner.layer,
+                  onSome: (runner) =>
+                    Layer.succeed(ProviderMaintenanceRunner.ProviderMaintenanceRunner, runner),
+                }),
+              ),
               Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.

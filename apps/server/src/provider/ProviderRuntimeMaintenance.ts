@@ -16,6 +16,8 @@ import {
   type UpdateProviderRuntimeResult,
 } from "@t3tools/contracts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import { latestProviderVersionCacheKeys } from "@t3tools/provider-core/server/maintenanceResolver";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -32,6 +34,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
+import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
 const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
@@ -197,6 +200,12 @@ export class ProviderRuntimeMaintenance extends Context.Service<
       const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
       const antigravityInstallation = yield* AntigravityInstallation.AntigravityInstallation;
       const codexInstallation = yield* CodexInstallation.CodexInstallation;
+      const latestVersions = yield* Effect.serviceOption(
+        ProviderLatestVersions.ProviderLatestVersions,
+      );
+      const maintenanceRunner = yield* Effect.serviceOption(
+        ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+      );
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
 
@@ -627,6 +636,25 @@ export class ProviderRuntimeMaintenance extends Context.Service<
         }
         if (targetsCodex) {
           yield* codexInstallation.checkForUpdate;
+          if (Option.isSome(latestVersions)) {
+            const liveCodex = (yield* providers.getProviders).find(
+              (provider) => provider.driver === CODEX_DRIVER,
+            );
+            if (liveCodex !== undefined) {
+              const capabilities = yield* providers
+                .getProviderMaintenanceCapabilitiesForInstance(liveCodex.instanceId, CODEX_DRIVER, {
+                  fresh: true,
+                })
+                .pipe(Effect.option);
+              if (Option.isSome(capabilities)) {
+                yield* Effect.forEach(
+                  latestProviderVersionCacheKeys(capabilities.value),
+                  latestVersions.value.invalidate,
+                  { discard: true },
+                );
+              }
+            }
+          }
           yield* providers.refresh(CODEX_DRIVER).pipe(Effect.ignore);
         }
         return yield* listRuntimes();
@@ -994,6 +1022,49 @@ export class ProviderRuntimeMaintenance extends Context.Service<
                 "switch",
                 "Codex runs from your PATH and does not manage installed versions here.",
               );
+            }
+            const liveCodex = (yield* providers.getProviders).find(
+              (provider) => provider.driver === CODEX_DRIVER,
+            );
+            if (entry.canUpdate && Option.isSome(maintenanceRunner)) {
+              const instanceId = liveCodex?.instanceId ?? entry.usedByInstanceIds[0];
+              const updated = yield* maintenanceRunner.value
+                .updateProvider({
+                  provider: CODEX_DRIVER,
+                  ...(instanceId === undefined ? {} : { instanceId }),
+                })
+                .pipe(Effect.mapError((error) => maintenanceError("update", error.reason, error)));
+              const updatedProvider = updated.providers.find(
+                (provider) =>
+                  provider.driver === CODEX_DRIVER &&
+                  (instanceId === undefined || provider.instanceId === instanceId),
+              );
+              const updateState = updatedProvider?.updateState;
+              if (
+                updateState !== undefined &&
+                (updateState.status === "failed" || updateState.status === "unchanged")
+              ) {
+                return yield* maintenanceError(
+                  "update",
+                  updateState.message ?? "Could not update Codex.",
+                );
+              }
+              const refreshed = yield* listRuntimes();
+              const updatedEntry = refreshed.runtimes.find(
+                (runtime) => runtime.runtimeId === "codex",
+              );
+              return {
+                runtimeId: input.runtimeId,
+                previousVersion: entry.activeVersion,
+                activeVersion:
+                  updatedProvider?.installedVersion ??
+                  updatedProvider?.version ??
+                  updatedEntry?.activeVersion ??
+                  entry.activeVersion,
+                prunedVersions: [],
+                reclaimedBytes: 0,
+                inventory: refreshed,
+              } satisfies UpdateProviderRuntimeResult;
             }
             yield* providers.refresh(CODEX_DRIVER).pipe(Effect.ignore);
             const refreshed = yield* listRuntimes();

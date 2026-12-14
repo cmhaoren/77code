@@ -34,6 +34,10 @@ import type {
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
 
 import {
+  CODEX_PERSISTENT_DURATION_DEFAULT,
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
+  CODEX_PERSISTENT_DURATION_PRESETS,
+  CODEX_PERSISTENT_EFFORT,
   codexModelFamily,
   createModelCapabilities,
   formatCodexModelName,
@@ -177,6 +181,7 @@ const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 const DEFAULT_SERVICE_TIER_ID = "default";
@@ -464,6 +469,66 @@ function applyConfiguredCodexCyberAccess(
       options.some((option) => option.id === program),
     ),
   );
+}
+
+function makeCodexPersistentDurationDescriptor(): ProviderOptionDescriptor {
+  return {
+    id: CODEX_PERSISTENT_DURATION_OPTION_ID,
+    label: "Work duration",
+    type: "select",
+    options: [
+      { id: CODEX_PERSISTENT_DURATION_DEFAULT, label: "Unlimited", isDefault: true },
+      ...CODEX_PERSISTENT_DURATION_PRESETS.map((minutes) => ({
+        id: minutes,
+        label: `${minutes} min`,
+      })),
+    ],
+    currentValue: CODEX_PERSISTENT_DURATION_DEFAULT,
+  };
+}
+
+/** Exposes the `persistent` reasoning level and work duration option only when enabled in Codex settings. */
+export function applyConfiguredCodexPersistentMode(
+  models: ReadonlyArray<ServerProviderModel>,
+  persistentModeEnabled: boolean,
+): ReadonlyArray<ServerProviderModel> {
+  return mapCodexOptionDescriptors(models, (descriptors) => {
+    let supportsPersistent = false;
+    const next = descriptors.flatMap((descriptor): ReadonlyArray<ProviderOptionDescriptor> => {
+      if (descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID) return [];
+      if (descriptor.id !== "reasoningEffort" || descriptor.type !== "select") {
+        return [descriptor];
+      }
+      const hasPersistent = descriptor.options.some(
+        (option) => option.id === CODEX_PERSISTENT_EFFORT,
+      );
+      if (!hasPersistent) return [descriptor];
+      if (persistentModeEnabled) {
+        supportsPersistent = true;
+        return [descriptor];
+      }
+      const filteredOptions = descriptor.options.filter(
+        (option) => option.id !== CODEX_PERSISTENT_EFFORT,
+      );
+      const fallbackDefault =
+        filteredOptions.find((option) => option.isDefault)?.id ?? filteredOptions[0]?.id;
+      const currentValue =
+        descriptor.currentValue === CODEX_PERSISTENT_EFFORT
+          ? fallbackDefault
+          : descriptor.currentValue;
+      return [
+        {
+          ...descriptor,
+          options: filteredOptions,
+          ...(currentValue !== undefined ? { currentValue } : {}),
+        },
+      ];
+    });
+    if (persistentModeEnabled && supportsPersistent) {
+      return [...next, makeCodexPersistentDurationDescriptor()];
+    }
+    return next;
+  });
 }
 
 /**
@@ -1157,6 +1222,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       applyPreferredCodexDefaultModel,
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),
+      (models) => applyConfiguredCodexPersistentMode(models, codexSettings.persistentModeEnabled),
     ),
     skills: snapshot.skills,
     slashCommands: [

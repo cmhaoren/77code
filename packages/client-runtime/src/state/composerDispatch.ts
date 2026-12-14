@@ -1,4 +1,5 @@
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
+import { CODEX_PERSISTENT_EFFORT } from "@t3tools/shared/model";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 
 import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
@@ -42,6 +43,22 @@ export function compactionBlocksSteering(input: {
   return (
     (message?.attachments?.length ?? 0) === 0 &&
     /^\/compact(?:\s|$)/i.test(message?.text.trim() ?? "")
+  );
+}
+
+/** Codex persistent-mode turns do not support active steering; queue follow-ups instead. */
+export function persistentModeBlocksSteering(input: {
+  readonly driver: string | null | undefined;
+  readonly options:
+    | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+    | null
+    | undefined;
+}): boolean {
+  if (input.driver !== "codex") return false;
+  return (
+    input.options?.some(
+      (option) => option.id === "reasoningEffort" && option.value === CODEX_PERSISTENT_EFFORT,
+    ) === true
   );
 }
 

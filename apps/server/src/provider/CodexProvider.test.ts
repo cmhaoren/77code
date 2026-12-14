@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
+  applyConfiguredCodexPersistentMode,
   applyPreferredCodexDefaultModel,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
@@ -339,4 +340,68 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   );
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
+});
+
+it("gates Codex persistent reasoning effort and work duration behind the setting", () => {
+  const astraCapabilities = mapCodexModelCapabilities({
+    defaultReasoningEffort: "low",
+    description: "Astra",
+    displayName: "GPT-6.3-Astra",
+    hidden: false,
+    id: "gpt-6.3-astra",
+    isDefault: false,
+    model: "gpt-6.3-astra",
+    supportedReasoningEfforts: [
+      { reasoningEffort: "low", description: "Fast" },
+      { reasoningEffort: "high", description: "Deep" },
+      { reasoningEffort: "persistent", description: "Keep working" },
+    ],
+  });
+  const baseModels = [
+    {
+      slug: "gpt-6.3-astra",
+      name: "GPT-6.3-Astra",
+      isCustom: false,
+      capabilities: astraCapabilities,
+    },
+  ];
+
+  const disabled = applyConfiguredCodexPersistentMode(baseModels, false);
+  const disabledDescriptors = disabled[0]?.capabilities?.optionDescriptors ?? [];
+  assert.deepStrictEqual(
+    disabledDescriptors.map((descriptor) => descriptor.id),
+    ["reasoningEffort"],
+  );
+  const disabledEffort = disabledDescriptors[0];
+  if (disabledEffort?.type !== "select") {
+    throw new Error("Expected reasoningEffort select descriptor when persistent mode is disabled");
+  }
+  assert.deepStrictEqual(
+    disabledEffort.options.map((option) => option.id),
+    ["low", "high"],
+  );
+
+  const enabled = applyConfiguredCodexPersistentMode(baseModels, true);
+  const enabledDescriptors = enabled[0]?.capabilities?.optionDescriptors ?? [];
+  assert.deepStrictEqual(
+    enabledDescriptors.map((descriptor) => descriptor.id),
+    ["reasoningEffort", "persistentDurationMinutes"],
+  );
+  const enabledEffort = enabledDescriptors[0];
+  if (enabledEffort?.type !== "select") {
+    throw new Error("Expected reasoningEffort select descriptor when persistent mode is enabled");
+  }
+  assert.deepStrictEqual(
+    enabledEffort.options.find((option) => option.id === "persistent"),
+    { id: "persistent", label: "Persistent" },
+  );
+  const duration = enabledDescriptors[1];
+  if (duration?.type !== "select") {
+    throw new Error("Expected persistentDurationMinutes select descriptor");
+  }
+  assert.deepStrictEqual(
+    duration.options.map((option) => option.id),
+    ["default", "30", "60", "90", "120"],
+  );
+  assert.strictEqual(duration.currentValue, "default");
 });

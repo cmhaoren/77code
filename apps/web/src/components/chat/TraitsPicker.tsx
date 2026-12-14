@@ -1,10 +1,12 @@
 import {
   buildTraitsTriggerDisplay,
+  formatPersistentDurationMinutes,
   getDescriptorStringValue,
   getTraitSelectChange,
+  isReasoningSelect,
   replaceDescriptorCurrentValue,
   selectableProviderOptionChoices,
-  isReasoningSelect,
+  visibleProviderOptionDescriptors,
 } from "@t3tools/client-runtime/model-traits";
 import {
   type ModelSelection,
@@ -17,14 +19,21 @@ import {
 } from "@t3tools/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
+  CODEX_PERSISTENT_DURATION_DEFAULT,
+  CODEX_PERSISTENT_DURATION_MAX_MINUTES,
+  CODEX_PERSISTENT_DURATION_MIN_MINUTES,
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
+  CODEX_PERSISTENT_DURATION_PRESETS,
+  CODEX_PERSISTENT_EFFORT,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
   normalizeModelSlug,
+  parseCodexPersistentDurationMinutes,
 } from "@t3tools/shared/model";
-import { msg, T, useMessages } from "gt-react";
-import { memo } from "react";
-import { GaugeIcon } from "lucide-react";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { memo, useState } from "react";
+import { CheckIcon, GaugeIcon } from "lucide-react";
 import {
   Menu,
   MenuGroup,
@@ -39,6 +48,8 @@ import { getProviderModelCapabilities, keepsUnavailableModelOptions } from "../.
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "./ComposerControl";
 import { useComposerMenuState } from "./useComposerMenuState";
@@ -59,9 +70,118 @@ export function readPromptUltrathink(prompt: string): PromptUltrathink {
 const SAVED_OPTION_LABELS: Readonly<Record<string, string>> = {
   agent: msg("Agent", { $context: "model option name" }),
   effort: msg("Effort", { $context: "model option name" }),
+  persistentDurationMinutes: msg("Work duration"),
   reasoningEffort: msg("Reasoning effort"),
   variant: msg("Reasoning", { $context: "model option name" }),
 };
+
+const PERSISTENT_EFFORT_LABEL = msg("Persistent", {
+  $context: "Codex reasoning effort level for long-running tasks",
+});
+const WORK_DURATION_LABEL = msg("Work duration");
+
+export function formatTraitDescriptorLabel(
+  descriptor: Pick<ProviderOptionDescriptor, "id" | "label">,
+  resolve: MessageResolver,
+): string {
+  if (descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID) {
+    return resolve(WORK_DURATION_LABEL);
+  }
+  return descriptor.label;
+}
+
+export function formatTraitChoiceLabel(
+  descriptorId: string,
+  choiceId: string,
+  fallbackLabel: string,
+  resolve: MessageResolver,
+): string {
+  if (descriptorId === "reasoningEffort" && choiceId === CODEX_PERSISTENT_EFFORT) {
+    return resolve(PERSISTENT_EFFORT_LABEL);
+  }
+  if (descriptorId === CODEX_PERSISTENT_DURATION_OPTION_ID) {
+    return formatPersistentDurationMinutes(choiceId, resolve) ?? fallbackLabel;
+  }
+  return fallbackLabel;
+}
+
+export function PersistentDurationCustomInput(props: {
+  readonly currentValue: string;
+  readonly onCommit: (minutesValue: string) => void;
+}) {
+  const gt = useGT();
+  const isCustomValue =
+    props.currentValue !== "" &&
+    props.currentValue !== CODEX_PERSISTENT_DURATION_DEFAULT &&
+    !(CODEX_PERSISTENT_DURATION_PRESETS as ReadonlyArray<string>).includes(props.currentValue);
+  const [draft, setDraft] = useState(isCustomValue ? props.currentValue : "");
+  const [invalid, setInvalid] = useState(false);
+
+  const commit = () => {
+    const minutes = parseCodexPersistentDurationMinutes(draft);
+    if (minutes === null) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    props.onCommit(String(minutes));
+  };
+
+  return (
+    <div
+      className="border-t border-border/70 px-2 pt-2 pb-1.5"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") {
+          event.stopPropagation();
+        }
+      }}
+    >
+      <div className="mb-1 text-muted-foreground text-xs">{gt("Custom (min)")}</div>
+      <div className="flex items-center gap-1.5">
+        <Input
+          size="sm"
+          inputMode="numeric"
+          maxLength={5}
+          value={draft}
+          placeholder={gt("e.g. 45")}
+          aria-label={gt("Custom work duration in minutes")}
+          aria-invalid={invalid || undefined}
+          className="min-w-0 flex-1"
+          onChange={(event) => {
+            const digitsOnly = event.target.value.replace(/[^\d]/g, "");
+            setDraft(digitsOnly);
+            if (invalid) setInvalid(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit();
+            }
+          }}
+        />
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="outline"
+          aria-label={gt("Apply custom duration")}
+          disabled={draft.trim().length === 0}
+          onClick={commit}
+        >
+          <CheckIcon className="size-3.5" />
+        </Button>
+      </div>
+      {invalid ? (
+        <p className="mt-1 text-2xs text-destructive">
+          {gt("Enter {min}–{max} minutes.", {
+            min: CODEX_PERSISTENT_DURATION_MIN_MINUTES,
+            max: CODEX_PERSISTENT_DURATION_MAX_MINUTES,
+          })}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 function savedOptionLabel(id: string, resolve: MessageResolver): string {
   const saved = SAVED_OPTION_LABELS[id];
@@ -141,11 +261,14 @@ function getSelectedTraits(
         caps,
         selections: modelOptions,
       });
-  const selectDescriptors = descriptors.filter(
+  const visibleDescriptors = modelIsUnavailable
+    ? descriptors
+    : visibleProviderOptionDescriptors(descriptors);
+  const selectDescriptors = visibleDescriptors.filter(
     (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
       descriptor.type === "select",
   );
-  const booleanDescriptors = descriptors.filter(
+  const booleanDescriptors = visibleDescriptors.filter(
     (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "boolean" }> =>
       descriptor.type === "boolean",
   );
@@ -434,7 +557,7 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
           {index > 0 ? <MenuDivider /> : null}
           <MenuGroup>
             <div className="px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs">
-              {descriptor.label}
+              {formatTraitDescriptorLabel(descriptor, resolve)}
             </div>
             {ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id ? (
               <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
@@ -455,7 +578,9 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
                 >
                   <span className="flex w-full min-w-0 flex-col">
                     <span className="flex min-w-0 items-center gap-1">
-                      <span className="min-w-0 truncate">{option.label}</span>
+                      <span className="min-w-0 truncate">
+                        {formatTraitChoiceLabel(descriptor.id, option.id, option.label, resolve)}
+                      </span>
                       {option.isDefault ? <DefaultBadge /> : null}
                     </span>
                     {option.description ? (
@@ -467,6 +592,13 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
                 </MenuRadioItem>
               ))}
             </MenuRadioGroup>
+            {descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID ? (
+              <PersistentDurationCustomInput
+                key={traits.selectValue(descriptor)}
+                currentValue={traits.selectValue(descriptor)}
+                onCommit={(minutesValue) => traits.changeSelect(descriptor, minutesValue)}
+              />
+            ) : null}
           </MenuGroup>
         </div>
       ))}

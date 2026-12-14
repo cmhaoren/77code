@@ -14,6 +14,37 @@ import { copySorted } from "./Array.ts";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
+export const CODEX_PERSISTENT_EFFORT = "persistent";
+export const CODEX_PERSISTENT_DURATION_OPTION_ID = "persistentDurationMinutes";
+export const CODEX_PERSISTENT_DURATION_DEFAULT = "default";
+export const CODEX_PERSISTENT_DURATION_PRESETS = ["30", "60", "90", "120"] as const;
+export const CODEX_PERSISTENT_DURATION_MIN_MINUTES = 1;
+export const CODEX_PERSISTENT_DURATION_MAX_MINUTES = 10_080;
+
+/** Parses a positive integer minute count (1..10080), or null for default/unset/invalid values. */
+export function parseCodexPersistentDurationMinutes(
+  raw: string | boolean | null | undefined,
+): number | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const minutes = Number.parseInt(trimmed, 10);
+  if (
+    !Number.isSafeInteger(minutes) ||
+    minutes < CODEX_PERSISTENT_DURATION_MIN_MINUTES ||
+    minutes > CODEX_PERSISTENT_DURATION_MAX_MINUTES
+  ) {
+    return null;
+  }
+  return minutes;
+}
+
+function formatCodexPersistentDurationLabel(value: string): string | undefined {
+  if (value === CODEX_PERSISTENT_DURATION_DEFAULT) return "Unlimited";
+  const minutes = parseCodexPersistentDurationMinutes(value);
+  return minutes === null ? undefined : `${minutes} min`;
+}
+
 export function modelSelectionCommandType(
   currentInstanceId: ProviderInstanceId,
   selection: ModelSelection,
@@ -121,13 +152,18 @@ export function modelSelectionsEqual(left: ModelSelection, right: ModelSelection
  * `fastMode: false` for models with a fast toggle while mobile omits it, so off counts as unset.
  */
 export function draftModelPickMatchesThread(pick: ModelSelection, thread: ModelSelection): boolean {
-  const withoutFastModeOff = (selection: ModelSelection) =>
+  const withoutImplicitDefaults = (selection: ModelSelection) =>
     createModelSelection(
       selection.instanceId,
       selection.model,
-      selection.options?.filter((option) => option.id !== "fastMode" || option.value !== false),
+      selection.options?.filter(
+        (option) =>
+          (option.id !== "fastMode" || option.value !== false) &&
+          (option.id !== CODEX_PERSISTENT_DURATION_OPTION_ID ||
+            option.value !== CODEX_PERSISTENT_DURATION_DEFAULT),
+      ),
     );
-  return modelSelectionsEqual(withoutFastModeOff(pick), withoutFastModeOff(thread));
+  return modelSelectionsEqual(withoutImplicitDefaults(pick), withoutImplicitDefaults(thread));
 }
 
 /** Cursor ACP can default Fast to true; T3 requires a user selection. */
@@ -167,6 +203,12 @@ function resolveDescriptorChoiceValue(
   }
   if (descriptor.options.some((option) => option.id === trimmed)) {
     return trimmed;
+  }
+  if (
+    descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID &&
+    parseCodexPersistentDurationMinutes(trimmed) !== null
+  ) {
+    return String(parseCodexPersistentDurationMinutes(trimmed));
   }
   return descriptor.currentValue ?? descriptor.options.find((option) => option.isDefault)?.id;
 }
@@ -337,6 +379,9 @@ export function getProviderOptionCurrentLabel(
   const currentValue = getProviderOptionCurrentValue(descriptor, selection, reportedSelection);
   return (
     descriptor.options.find((option) => option.id === currentValue)?.label ??
+    (descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID && typeof currentValue === "string"
+      ? formatCodexPersistentDurationLabel(currentValue)
+      : undefined) ??
     (getReportedOptionValue(descriptor.id, selection, reportedSelection) === "default"
       ? "Default"
       : descriptor.id === "variant"

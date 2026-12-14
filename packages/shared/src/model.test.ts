@@ -5,14 +5,18 @@ import {
   applyClaudePromptEffortPrefix,
   buildExplicitProviderOptionSelectionsFromDescriptors,
   buildProviderOptionSelectionsFromDescriptors,
+  CODEX_PERSISTENT_DURATION_DEFAULT,
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
   createModelCapabilities,
   createModelSelection,
   DEFAULT_VARIANT_CHOICE_ID,
+  draftModelPickMatchesThread,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
   readCustomModelEntries,
   modelSelectionsEqual,
+  parseCodexPersistentDurationMinutes,
   pickModelSelection,
   withImplicitFastModeDefault,
 } from "./model.ts";
@@ -282,5 +286,69 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("Codex persistent work duration option", () => {
+  const durationCaps = createModelCapabilities({
+    optionDescriptors: [
+      {
+        id: CODEX_PERSISTENT_DURATION_OPTION_ID,
+        label: "Work duration",
+        type: "select",
+        options: [
+          { id: CODEX_PERSISTENT_DURATION_DEFAULT, label: "Unlimited", isDefault: true },
+          { id: "30", label: "30 min" },
+          { id: "60", label: "60 min" },
+          { id: "90", label: "90 min" },
+          { id: "120", label: "120 min" },
+        ],
+        currentValue: CODEX_PERSISTENT_DURATION_DEFAULT,
+      },
+    ],
+  });
+
+  it("parses valid positive minute durations and rejects invalid values", () => {
+    expect(parseCodexPersistentDurationMinutes("30")).toBe(30);
+    expect(parseCodexPersistentDurationMinutes("45")).toBe(45);
+    expect(parseCodexPersistentDurationMinutes("10080")).toBe(10080);
+    expect(parseCodexPersistentDurationMinutes("default")).toBeNull();
+    expect(parseCodexPersistentDurationMinutes("0")).toBeNull();
+    expect(parseCodexPersistentDurationMinutes("-10")).toBeNull();
+    expect(parseCodexPersistentDurationMinutes("10081")).toBeNull();
+    expect(parseCodexPersistentDurationMinutes("45m")).toBeNull();
+  });
+
+  it("preserves custom minute values in option descriptors and labels", () => {
+    const descriptors = getProviderOptionDescriptors({
+      caps: durationCaps,
+      selections: [{ id: CODEX_PERSISTENT_DURATION_OPTION_ID, value: "45" }],
+    });
+    expect(descriptors[0]?.currentValue).toBe("45");
+    expect(getProviderOptionCurrentLabel(descriptors[0])).toBe("45 min");
+    expect(buildProviderOptionSelectionsFromDescriptors(descriptors)).toEqual([
+      { id: CODEX_PERSISTENT_DURATION_OPTION_ID, value: "45" },
+    ]);
+  });
+
+  it("treats default persistent duration as matching an unset thread option", () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    expect(
+      draftModelPickMatchesThread(
+        {
+          instanceId,
+          model: "gpt-6.3-astra",
+          options: [
+            { id: "reasoningEffort", value: "persistent" },
+            { id: CODEX_PERSISTENT_DURATION_OPTION_ID, value: CODEX_PERSISTENT_DURATION_DEFAULT },
+          ],
+        },
+        {
+          instanceId,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "persistent" }],
+        },
+      ),
+    ).toBe(true);
   });
 });

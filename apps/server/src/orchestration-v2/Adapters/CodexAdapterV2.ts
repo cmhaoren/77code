@@ -54,7 +54,13 @@ import {
   dynamicToolSurface,
   dynamicToolTitle,
 } from "@t3tools/shared/toolActivity";
-import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@t3tools/shared/model";
+import {
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
+  CODEX_PERSISTENT_EFFORT,
+  getModelSelectionStringOptionValue,
+  modelSelectionsEqual,
+  parseCodexPersistentDurationMinutes,
+} from "@t3tools/shared/model";
 import { appendGeneratedImageEmbeds } from "@t3tools/shared/generatedImageMarkdown";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
@@ -200,21 +206,31 @@ function codexFileChangeApprovalPrompt(input: {
   return input.grantRoot?.trim() || undefined;
 }
 
+const CODEX_TURN_ONLY_OPTION_IDS: ReadonlySet<string> = new Set([
+  "reasoningEffort",
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
+]);
+
 export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
-  // Codex applies effort on turn/start; resume discards its pinned request effort.
+  // Codex applies effort and persistent duration on turn/start; resume discards pinned request effort.
   const { options, ...rest } = selection;
-  const loadOptions = options?.filter((option) => option.id !== "reasoningEffort");
+  const loadOptions = options?.filter((option) => !CODEX_TURN_ONLY_OPTION_IDS.has(option.id));
   return { ...rest, ...(loadOptions?.length ? { options: loadOptions } : {}) };
 }
 
-// Reasoning-effort changes preserve the tokenizer and context window; other changes need fresh telemetry.
+// Reasoning-effort and persistent-duration changes preserve the tokenizer and context window; other changes need fresh telemetry.
 export function canReuseCodexContextUsage(previous: ModelSelection, next: ModelSelection): boolean {
   return modelSelectionsEqual(
     {
       ...previous,
-      options: (previous.options ?? []).filter((option) => option.id !== "reasoningEffort"),
+      options: (previous.options ?? []).filter(
+        (option) => !CODEX_TURN_ONLY_OPTION_IDS.has(option.id),
+      ),
     },
-    { ...next, options: (next.options ?? []).filter((option) => option.id !== "reasoningEffort") },
+    {
+      ...next,
+      options: (next.options ?? []).filter((option) => !CODEX_TURN_ONLY_OPTION_IDS.has(option.id)),
+    },
   );
 }
 
@@ -811,6 +827,30 @@ function codexCyberAccess(
   return descriptor?.type === "select" ? { defaultProgram: descriptor.currentValue } : undefined;
 }
 
+function buildCodexPersistentDurationContext(
+  durationMinutes: number,
+  startedAt: DateTime.Utc,
+): { readonly kind: "application"; readonly value: string } {
+  const startedAtIso = DateTime.formatIso(startedAt);
+  const deadlineIso = DateTime.formatIso(DateTime.add(startedAt, { minutes: durationMinutes }));
+  return {
+    kind: "application",
+    value: `User-configured persistent work duration: ${durationMinutes} minutes (started at ${startedAtIso}, target deadline: ${deadlineIso}). Pace your work within this ${durationMinutes}-minute time limit, check the current time with clock.curr_time as needed, and wrap up with a clear summary of your results and any remaining work before reaching the deadline.`,
+  };
+}
+
+function formatCodexSleepDuration(durationMs: number): string {
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
+
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTurnStartParams")(
   function* (input: {
     readonly nativeThreadId: string;
@@ -887,12 +927,31 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    const persistentDurationMinutes =
+      effort === CODEX_PERSISTENT_EFFORT
+        ? parseCodexPersistentDurationMinutes(
+            getModelSelectionStringOptionValue(
+              input.modelSelection,
+              CODEX_PERSISTENT_DURATION_OPTION_ID,
+            ),
+          )
+        : null;
+    const persistentDurationContext =
+      persistentDurationMinutes === null
+        ? undefined
+        : {
+            t3_code_persistent_duration: buildCodexPersistentDurationContext(
+              persistentDurationMinutes,
+              yield* DateTime.now,
+            ),
+          };
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      persistentDurationContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...persistentDurationContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -4475,6 +4534,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
         );
 
+        const emitSleepItem = Effect.fn("CodexAdapterV2.emitSleepItem")(function* (
+          context: ActiveCodexTurnContext,
+          item: Extract<CodexSchema.V2ItemCompletedNotification__ThreadItem, { type: "sleep" }>,
+          completed: boolean,
+        ) {
+          const durationLabel = formatCodexSleepDuration(item.durationMs);
+          const title = completed ? `Waited ${durationLabel}` : `Waiting ${durationLabel}`;
+          const artifacts = yield* buildDynamicToolArtifacts(context, {
+            type: "dynamicToolCall",
+            id: item.id,
+            namespace: "clock",
+            tool: "sleep",
+            status: completed ? "completed" : "inProgress",
+            arguments: { durationMs: item.durationMs },
+          });
+          yield* emitProviderEvent({
+            type: "node.updated",
+            driver: CODEX_PROVIDER,
+            node: artifacts.node,
+          });
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CODEX_PROVIDER,
+            turnItem: {
+              ...artifacts.turnItem,
+              title,
+              ...(completed ? { output: { durationMs: item.durationMs } } : {}),
+            },
+          });
+        });
+
         /**
          * The item stays running until then, which keeps the run's event
          * ingestion open past turn/completed; it runs off the notification
@@ -5592,6 +5682,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
 
+            if (payload.item.type === "sleep") {
+              yield* emitSleepItem(context, payload.item, false);
+              return;
+            }
+
             if (payload.item.type === "imageGeneration") {
               if (!(yield* Ref.get(interruptingNativeTurns)).has(payload.turnId)) {
                 imageTurn(payload.turnId).running.set(payload.item.id, {
@@ -5842,6 +5937,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 driver: CODEX_PROVIDER,
                 turnItem: artifacts.turnItem,
               });
+              return;
+            }
+
+            if (payload.item.type === "sleep") {
+              yield* emitSleepItem(context, payload.item, true);
               return;
             }
 

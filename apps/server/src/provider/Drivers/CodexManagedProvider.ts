@@ -17,6 +17,7 @@ import { makeCodexManagedRuntime } from "../CodexManagedRuntime.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { createCodexAdapterV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import {
+  applyConfiguredCodexPersistentMode,
   checkCodexProviderStatus,
   makePendingCodexProvider,
   probeCodexSkillsForCwd,
@@ -145,8 +146,11 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
               operation: "models",
               detail: "The ChatGPT connection changed while checking Codex. Retry.",
             });
-          const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
-            Effect.provideService(HttpClient.HttpClient, http),
+          const models = applyConfiguredCodexPersistentMode(
+            yield* chatGptModels(credentials.accessToken, draft.models).pipe(
+              Effect.provideService(HttpClient.HttpClient, http),
+            ),
+            config.persistentModeEnabled,
           );
           return { ...draft, models };
         }),

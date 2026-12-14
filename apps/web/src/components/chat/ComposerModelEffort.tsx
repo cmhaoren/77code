@@ -1,12 +1,18 @@
 import {
   buildTraitsTriggerDisplay,
+  formatPersistentDurationMinutes,
   getDescriptorStringValue,
   isReasoningControl,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
 import type { ProviderOptionDescriptor, RuntimeMode } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
-import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
+import {
+  CODEX_PERSISTENT_DURATION_DEFAULT,
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
+  CODEX_PERSISTENT_EFFORT,
+  getProviderOptionCurrentLabel,
+} from "@t3tools/shared/model";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
@@ -29,7 +35,10 @@ import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEv
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
 import { DockedPickerContext } from "./ProviderModelPicker";
 import {
+  formatTraitChoiceLabel,
+  formatTraitDescriptorLabel,
   getTraitsSectionVisibility,
+  PersistentDurationCustomInput,
   type TraitsSelectionInput,
   ULTRATHINK_IN_BODY_NOTE,
   useTraitsSelection,
@@ -112,17 +121,15 @@ export function describeComposerEffort(
     columnControls(visibility.selectDescriptors, visibility.booleanDescriptors).effort
       ?.descriptor ?? null;
   const ultrathink = visibility.ultrathinkPromptControlled && reasoning === primary;
-  const glyph =
+  const reasoningValue =
     reasoning?.type === "select"
-      ? resolveEffortGlyph(
-          reasoning,
-          ultrathink
-            ? "ultrathink"
-            : getDescriptorStringValue(reasoning, modelSelection, traits.reportedModelSelection),
-        )
+      ? ultrathink
+        ? "ultrathink"
+        : getDescriptorStringValue(reasoning, modelSelection, traits.reportedModelSelection)
       : null;
+  const glyph = reasoning?.type === "select" ? resolveEffortGlyph(reasoning, reasoningValue) : null;
   // Workflow levels such as Ultracode always show their name; the setting names every level.
-  const word = glyph
+  const rawWord = glyph
     ? (glyph.special ?? (effortDisplay === "label" ? glyph.label : null))
     : !reasoning
       ? null
@@ -137,6 +144,23 @@ export function describeComposerEffort(
               modelSelection,
               traits.reportedModelSelection,
             ) ?? (reasoning.id === "thinking" ? reasoning.label : null));
+  const word =
+    rawWord && reasoning?.type === "select" && reasoningValue
+      ? formatTraitChoiceLabel(reasoning.id, reasoningValue, rawWord, resolve)
+      : rawWord;
+  const durationDescriptor =
+    reasoningValue === CODEX_PERSISTENT_EFFORT
+      ? (visibility.selectDescriptors.find(
+          (descriptor) => descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID,
+        ) ?? null)
+      : null;
+  const durationValue = durationDescriptor
+    ? getDescriptorStringValue(durationDescriptor, modelSelection, traits.reportedModelSelection)
+    : null;
+  const persistentDuration =
+    durationValue && durationValue !== CODEX_PERSISTENT_DURATION_DEFAULT
+      ? formatPersistentDurationMinutes(durationValue, resolve)
+      : null;
   const fast = display.speedLabel === "Fast" || display.speedLabel === "Ultrafast";
   // Agent options such as modes live in the picker; the trigger adds only the context window.
   const contextWindow =
@@ -146,7 +170,7 @@ export function describeComposerEffort(
       modelSelection,
       traits.reportedModelSelection,
     );
-  if (!word && !glyph && !fast && !display.ultracode && !contextWindow)
+  if (!word && !glyph && !persistentDuration && !fast && !display.ultracode && !contextWindow)
     return { suffix: null, detail: display.label };
   return {
     detail: display.label,
@@ -164,6 +188,15 @@ export function describeComposerEffort(
           </span>
         ) : glyph ? (
           <EffortGlyph count={glyph.count} filled={glyph.filled} size={size} />
+        ) : null}
+        {persistentDuration ? (
+          <span
+            data-composer-control-label
+            data-composer-secondary-trait
+            className="max-w-24 truncate text-xs"
+          >
+            {persistentDuration}
+          </span>
         ) : null}
         {fast ? <FastBolt ultra={display.speedLabel === "Ultrafast"} /> : null}
         {display.ultracode ? (
@@ -353,7 +386,7 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
       {choices.map((option, index) => (
         <ColumnRow
           key={option.id}
-          label={option.label}
+          label={formatTraitChoiceLabel(descriptor.id, option.id, option.label, messages)}
           selected={option.id === value}
           tabStop={shown ? option.id === value : index === 0}
           description={option.description}
@@ -389,12 +422,19 @@ function OptionMenuRow(props: {
   tabStop: boolean;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const { descriptor, traits } = props;
   const [open, setOpen] = useState(false);
   const popupRef = useRef<HTMLDivElement>(null);
   const choices = selectableProviderOptionChoices(descriptor);
   const value = traits.selectValue(descriptor);
-  const current = choices.find((choice) => choice.id === value)?.label ?? "";
+  const descriptorLabel = formatTraitDescriptorLabel(descriptor, messages);
+  const matchedChoice = choices.find((choice) => choice.id === value);
+  const current = matchedChoice
+    ? formatTraitChoiceLabel(descriptor.id, matchedChoice.id, matchedChoice.label, messages)
+    : value
+      ? formatTraitChoiceLabel(descriptor.id, value, value, messages)
+      : "";
   return (
     <Menu
       open={open}
@@ -417,7 +457,7 @@ function OptionMenuRow(props: {
             type="button"
             data-effort-row
             tabIndex={props.tabStop ? 0 : -1}
-            aria-label={`${descriptor.label}: ${current}`}
+            aria-label={`${descriptorLabel}: ${current}`}
             className={cn(OPTION_ROW, "data-popup-open:bg-foreground/[0.09]")}
             onKeyDown={(event) => {
               if (event.key !== "ArrowRight") return;
@@ -428,7 +468,7 @@ function OptionMenuRow(props: {
           />
         }
       >
-        <OptionRowText label={descriptor.label} value={current} />
+        <OptionRowText label={descriptorLabel} value={current} />
         <ChevronRightIcon
           aria-hidden="true"
           className="-me-1 size-3.5 shrink-0 text-muted-foreground"
@@ -452,7 +492,7 @@ function OptionMenuRow(props: {
         }}
       >
         <MenuRadioGroup
-          aria-label={descriptor.label}
+          aria-label={descriptorLabel}
           value={value}
           onValueChange={(next: string) => {
             if (next !== value) traits.changeSelect(descriptor, next);
@@ -462,7 +502,9 @@ function OptionMenuRow(props: {
             <MenuRadioItem key={choice.id} value={choice.id} closeOnClick>
               <span className="flex items-center gap-3">
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{choice.label}</span>
+                  <span className="truncate">
+                    {formatTraitChoiceLabel(descriptor.id, choice.id, choice.label, messages)}
+                  </span>
                   {choice.description ? (
                     <span className="line-clamp-2 text-muted-foreground text-xs">
                       {choice.description}
@@ -479,6 +521,16 @@ function OptionMenuRow(props: {
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
+        {descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID ? (
+          <PersistentDurationCustomInput
+            key={value}
+            currentValue={value}
+            onCommit={(minutesValue) => {
+              traits.changeSelect(descriptor, minutesValue);
+              setOpen(false);
+            }}
+          />
+        ) : null}
       </MenuPopup>
     </Menu>
   );

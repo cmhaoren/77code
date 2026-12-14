@@ -1,9 +1,13 @@
 import type { ModelSelection, ProviderOptionDescriptor } from "@t3tools/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
+  CODEX_PERSISTENT_DURATION_DEFAULT,
+  CODEX_PERSISTENT_DURATION_OPTION_ID,
+  CODEX_PERSISTENT_EFFORT,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
   isClaudeUltrathinkPrompt,
+  parseCodexPersistentDurationMinutes,
 } from "@t3tools/shared/model";
 import { REASONING_EFFORT_OPTION_IDS } from "./state/threadExecution.ts";
 import { mFallback, msg } from "gt-i18n";
@@ -26,6 +30,43 @@ export function isReasoningSelect(
   descriptor: ProviderOptionDescriptor,
 ): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> {
   return descriptor.type === "select" && isReasoningControl(descriptor);
+}
+
+/** True when a conditional option (such as Codex persistent work duration) applies to the active selection. */
+function isOptionDescriptorVisible(
+  descriptor: ProviderOptionDescriptor,
+  allDescriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  selection?: ModelSelection | null,
+  reportedSelection?: ModelSelection | null,
+): boolean {
+  if (descriptor.id !== CODEX_PERSISTENT_DURATION_OPTION_ID) return true;
+  const reasoning = allDescriptors.find(isReasoningSelect);
+  if (!reasoning) return false;
+  return (
+    getDescriptorStringValue(reasoning, selection, reportedSelection) === CODEX_PERSISTENT_EFFORT
+  );
+}
+
+export function visibleProviderOptionDescriptors(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  selection?: ModelSelection | null,
+  reportedSelection?: ModelSelection | null,
+): ReadonlyArray<ProviderOptionDescriptor> {
+  return descriptors.filter((descriptor) =>
+    isOptionDescriptorVisible(descriptor, descriptors, selection, reportedSelection),
+  );
+}
+
+export function formatPersistentDurationMinutes(
+  value: string | null | undefined,
+  resolve: MFunctionType = mFallback,
+): string | null {
+  if (!value || value === CODEX_PERSISTENT_DURATION_DEFAULT) {
+    return resolve(msg("Unlimited", { $context: "persistent mode work duration: no time limit" }));
+  }
+  const minutes = parseCodexPersistentDurationMinutes(value);
+  if (minutes === null) return null;
+  return resolve(msg("{minutes} min", { minutes }));
 }
 
 export function replaceDescriptorCurrentValue(
@@ -127,7 +168,24 @@ export function buildTraitsTriggerDisplay(
   let reasoningLabelIndex = -1;
   let ultracodeLabelIndex = -1;
   const labels: Array<string> = [];
-  for (const descriptor of input.descriptors) {
+  const visibleDescriptors = visibleProviderOptionDescriptors(
+    input.descriptors,
+    input.modelSelection,
+    input.reportedModelSelection,
+  );
+  for (const descriptor of visibleDescriptors) {
+    if (descriptor.id === CODEX_PERSISTENT_DURATION_OPTION_ID && descriptor.type === "select") {
+      const currentValue = getDescriptorStringValue(
+        descriptor,
+        input.modelSelection,
+        input.reportedModelSelection,
+      );
+      if (currentValue && currentValue !== CODEX_PERSISTENT_DURATION_DEFAULT) {
+        const formatted = formatPersistentDurationMinutes(currentValue, resolve);
+        if (formatted) labels.push(formatted);
+      }
+      continue;
+    }
     if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
       speedLabel = descriptor.currentValue === true ? "Fast" : null;
       fastModeFallbackLabel =

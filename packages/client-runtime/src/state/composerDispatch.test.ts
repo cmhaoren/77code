@@ -1,6 +1,10 @@
 import { expect, it } from "vite-plus/test";
 
-import { compactionBlocksSteering, composerRunsDraftLocally } from "./composerDispatch.ts";
+import {
+  compactionBlocksSteering,
+  composerRunsDraftLocally,
+  persistentModeBlocksSteering,
+} from "./composerDispatch.ts";
 
 it("blocks steering for explicit compaction, and for automatic compaction unless the provider takes steers then", () => {
   const during = (
@@ -70,4 +74,25 @@ it("treats only the commands the composer runs itself as local", () => {
   expect(composerRunsDraftLocally({ ...all, text: "fix the bug" })).toBe(false);
   expect(composerRunsDraftLocally({ ...all, holdsOnlyText: false, text: "/clear" })).toBe(false);
   expect(composerRunsDraftLocally({ ...all, holdsOnlyText: false, text: "/side why?" })).toBe(true);
+});
+
+it("blocks active steering for Codex persistent-mode runs", () => {
+  expect(
+    persistentModeBlocksSteering({
+      driver: "codex",
+      options: [{ id: "reasoningEffort", value: "persistent" }],
+    }),
+  ).toBe(true);
+  expect(
+    persistentModeBlocksSteering({
+      driver: "codex",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    }),
+  ).toBe(false);
+  expect(
+    persistentModeBlocksSteering({
+      driver: "claudeAgent",
+      options: [{ id: "reasoningEffort", value: "persistent" }],
+    }),
+  ).toBe(false);
 });

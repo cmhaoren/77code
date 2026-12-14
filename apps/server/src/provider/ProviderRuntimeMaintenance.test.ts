@@ -8,6 +8,7 @@ import {
   type ProviderInstallState,
 } from "@t3tools/contracts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -25,6 +26,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
+import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ProviderRuntimeMaintenance from "./ProviderRuntimeMaintenance.ts";
 
@@ -119,6 +121,8 @@ const makeMaintenance = (
   overrides?: {
     readonly antigravity?: Partial<AntigravityInstallation.AntigravityInstallation["Service"]>;
     readonly codex?: Partial<CodexInstallation.CodexInstallation["Service"]>;
+    readonly maintenanceRunner?: ProviderMaintenanceRunner.ProviderMaintenanceRunner["Service"];
+    readonly latestVersions?: ProviderLatestVersions.ProviderLatestVersions["Service"];
   },
 ) =>
   Effect.gen(function* () {
@@ -144,18 +148,33 @@ const makeMaintenance = (
       remove: () => Effect.die("unexpected Codex remove"),
       ...overrides?.codex,
     } as unknown as CodexInstallation.CodexInstallation["Service"];
-    return yield* ProviderRuntimeMaintenance.ProviderRuntimeMaintenance.pipe(
-      Effect.provide(
-        ProviderRuntimeMaintenance.ProviderRuntimeMaintenance.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              Layer.succeed(AcpRegistrySupport.AcpRegistryCatalog, catalog),
-              Layer.succeed(AntigravityInstallation.AntigravityInstallation, antigravity),
-              Layer.succeed(CodexInstallation.CodexInstallation, codex),
-            ),
-          ),
+    const maintenanceLayer = ProviderRuntimeMaintenance.ProviderRuntimeMaintenance.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(AcpRegistrySupport.AcpRegistryCatalog, catalog),
+          Layer.succeed(AntigravityInstallation.AntigravityInstallation, antigravity),
+          Layer.succeed(CodexInstallation.CodexInstallation, codex),
+          ...(overrides?.maintenanceRunner
+            ? [
+                Layer.succeed(
+                  ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+                  overrides.maintenanceRunner,
+                ),
+              ]
+            : []),
+          ...(overrides?.latestVersions
+            ? [
+                Layer.succeed(
+                  ProviderLatestVersions.ProviderLatestVersions,
+                  overrides.latestVersions,
+                ),
+              ]
+            : []),
         ),
       ),
+    );
+    return yield* ProviderRuntimeMaintenance.ProviderRuntimeMaintenance.pipe(
+      Effect.provide(maintenanceLayer),
     );
   });
 
@@ -670,5 +689,161 @@ describe("ProviderRuntimeMaintenance", () => {
       expect(cancelledError.operation).toBe("update");
       expect(cancelledError.detail).toContain("Installation cancelled.");
     }).pipe(Effect.scoped, Effect.provide(harness({}))),
+  );
+
+  it.effect(
+    "delegates systemCli Codex updates to ProviderMaintenanceRunner and invalidates cached versions on checkUpdates",
+    () => {
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const codexDriver = ProviderDriverKind.make("codex");
+      let currentVersion = "0.171.0";
+      const latestVersion = "0.177.1";
+      let updateOutcome: "succeeded" | "failed" = "succeeded";
+      const invalidatedKeys: Array<string> = [];
+      const updateTargets: Array<unknown> = [];
+
+      const makeCodexSnapshot = (updateState?: {
+        readonly status: "succeeded" | "failed" | "unchanged";
+        readonly message: string | null;
+      }) => ({
+        instanceId: codexInstanceId,
+        driver: codexDriver,
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: currentVersion,
+        status: "ready" as const,
+        auth: { status: "authenticated" as const },
+        checkedAt: "2026-12-11T22:50:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+        versionAdvisory: {
+          status:
+            currentVersion === latestVersion ? ("current" as const) : ("behind_latest" as const),
+          currentVersion,
+          latestVersion,
+          updateCommand: "npm install -g @openai/codex@latest",
+          canUpdate: true,
+          canInstallVersion: true,
+          checkedAt: "2026-12-11T22:50:00.000Z",
+          message: null,
+        },
+        ...(updateState
+          ? {
+              updateState: {
+                ...updateState,
+                startedAt: "2026-12-11T22:50:00.000Z",
+                finishedAt: "2026-12-11T22:50:05.000Z",
+                output: null,
+              },
+            }
+          : {}),
+      });
+
+      const fakeProviders = {
+        getProviders: Effect.sync(() => [makeCodexSnapshot()]),
+        refresh: () => Effect.sync(() => [makeCodexSnapshot()]),
+        refreshInstance: () => Effect.sync(() => [makeCodexSnapshot()]),
+        getProviderMaintenanceCapabilitiesForInstance: () =>
+          Effect.succeed({
+            provider: codexDriver,
+            packageName: "@openai/codex",
+            latestVersionCacheKey: "configured-npm:@openai/codex",
+            lookupLatestVersion: Effect.succeed(latestVersion),
+            update: {
+              command: "npm install -g @openai/codex@latest",
+              executable: "npm",
+              args: ["install", "-g", "@openai/codex@latest"],
+              lockKey: "npm-global:/npm",
+            },
+          }),
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"];
+
+      const fakeLatestVersions: ProviderLatestVersions.ProviderLatestVersions["Service"] = {
+        cached: (_key, lookup) => lookup,
+        invalidate: (key) =>
+          Effect.sync(() => {
+            invalidatedKeys.push(key);
+          }),
+        invalidateAll: Effect.void,
+      };
+
+      const fakeRunner: ProviderMaintenanceRunner.ProviderMaintenanceRunner["Service"] = {
+        updateProvider: (target) =>
+          Effect.sync(() => {
+            updateTargets.push(target);
+            if (updateOutcome === "failed") {
+              return {
+                providers: [
+                  makeCodexSnapshot({
+                    status: "failed",
+                    message: "npm install failed: EBUSY",
+                  }),
+                ] as never,
+              };
+            }
+            currentVersion = latestVersion;
+            return {
+              providers: [
+                makeCodexSnapshot({
+                  status: "succeeded",
+                  message: "Provider updated.",
+                }),
+              ] as never,
+            };
+          }),
+      };
+
+      return Effect.gen(function* () {
+        const catalog = yield* makeCatalog();
+        const maintenance = yield* makeMaintenance(catalog, {
+          maintenanceRunner: fakeRunner,
+          latestVersions: fakeLatestVersions,
+        });
+
+        const checked = yield* maintenance.checkUpdates({ runtimeId: "codex" });
+        expect(invalidatedKeys).toEqual(["@openai/codex", "configured-npm:@openai/codex"]);
+        expect(checked.runtimes.find((r) => r.runtimeId === "codex")).toMatchObject({
+          kind: "systemCli",
+          activeVersion: "0.171.0",
+          latestVersion: "0.177.1",
+          updateAvailable: true,
+          canUpdate: true,
+        });
+
+        const updated = yield* maintenance.updateRuntime({ runtimeId: "codex", action: "update" });
+        expect(updateTargets).toEqual([{ provider: codexDriver, instanceId: codexInstanceId }]);
+        expect(updated.previousVersion).toBe("0.171.0");
+        expect(updated.activeVersion).toBe("0.177.1");
+        expect(updated.inventory.runtimes.find((r) => r.runtimeId === "codex")).toMatchObject({
+          activeVersion: "0.177.1",
+          latestVersion: "0.177.1",
+          updateAvailable: false,
+        });
+
+        updateOutcome = "failed";
+        const failed = yield* maintenance
+          .updateRuntime({ runtimeId: "codex", action: "update" })
+          .pipe(Effect.flip);
+        expect(failed.operation).toBe("update");
+        expect(failed.detail).toContain("EBUSY");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          harness({
+            providers: fakeProviders,
+            settings: {
+              providerInstances: {
+                [codexInstanceId]: {
+                  driver: codexDriver,
+                  config: {},
+                },
+              },
+            },
+          }),
+        ),
+      );
+    },
   );
 });
