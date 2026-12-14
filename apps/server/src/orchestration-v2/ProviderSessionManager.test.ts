@@ -491,6 +491,14 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly canResumeAfterRestart?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+    readonly compactThread?: (
+      this: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      input: ProviderAdapter.ProviderAdapterV2TurnInput,
+    ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
+    readonly resumeTurn?: (
+      this: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput,
+    ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly unloads?: Queue.Queue<string>;
@@ -617,6 +625,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               resumeCount: current.resumeCount + 1,
             })).pipe(Effect.as(threadInput.providerThread)),
           startTurn: () => options.startTurn ?? Effect.void,
+          ...(options.compactThread === undefined ? {} : { compactThread: options.compactThread }),
+          ...(options.resumeTurn === undefined ? {} : { resumeTurn: options.resumeTurn }),
           steerTurn: () => Effect.void,
           interruptTurn: () =>
             Ref.update(state, (current) => ({
@@ -683,6 +693,14 @@ function layerTest(input: {
   readonly canResumeAfterRestart?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+  readonly compactThread?: (
+    this: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    input: ProviderAdapter.ProviderAdapterV2TurnInput,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
+  readonly resumeTurn?: (
+    this: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
@@ -739,6 +757,8 @@ function layerTest(input: {
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
+      ...(input.compactThread === undefined ? {} : { compactThread: input.compactThread }),
+      ...(input.resumeTurn === undefined ? {} : { resumeTurn: input.resumeTurn }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
@@ -6229,6 +6249,755 @@ it.effect(
             idleTimeoutMs: 60_000,
             unloads,
             portDiscoveryLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 keeps a silent manual compactThread busy past the default 120s idle timeout until turn.terminal",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const compactReceivers: Array<ProviderSessionId> = [];
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-compact-busy");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.isDefined(runtime.compactThread);
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: `native-${threadId}`,
+        });
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const subscription = yield* runtime.subscribeEvents!;
+        const compactionStarted = yield* Deferred.make<void>();
+        const compactionCompleted = yield* Deferred.make<void>();
+        const terminalReceived = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2Event>();
+        const subscriberFiber = yield* subscription.events.pipe(
+          Stream.runForEach((event) => {
+            if (event.type === "turn_item.updated" && event.turnItem.type === "compaction") {
+              return event.turnItem.status === "running"
+                ? Deferred.succeed(compactionStarted, undefined).pipe(Effect.asVoid)
+                : Deferred.succeed(compactionCompleted, undefined).pipe(Effect.asVoid);
+            }
+            if (event.type === "turn.terminal") {
+              return Deferred.succeed(terminalReceived, event).pipe(Effect.asVoid);
+            }
+            return Effect.void;
+          }),
+          Effect.forkChild,
+        );
+
+        yield* runtime.compactThread!({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId }),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+            text: "/compact",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.deepEqual(compactReceivers, [providerSessionId]);
+
+        const eventQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "native-compact-turn-1",
+        });
+        const compactionItemId = idAllocator.derive.turnItemFromProviderItem({
+          driver: CODEX_DRIVER,
+          nativeItemId: "compact-item-1",
+        });
+        // Compaction begins, then stays completely silent past the default 120s idle timeout.
+        yield* Queue.offer(eventQueue, {
+          type: "turn_item.updated",
+          driver: CODEX_DRIVER,
+          turnItem: {
+            id: compactionItemId,
+            threadId,
+            runId,
+            nodeId: idAllocator.derive.rootNode({ runId }),
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "compaction",
+            driver: CODEX_DRIVER,
+            status: "running",
+            title: "Compacting context",
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        });
+        yield* Deferred.await(compactionStarted);
+        yield* TestClock.adjust("3 minutes");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, []);
+
+        // Non-terminal item completion must not clear busy protection before turn.terminal.
+        yield* Queue.offer(eventQueue, {
+          type: "turn_item.updated",
+          driver: CODEX_DRIVER,
+          turnItem: {
+            id: compactionItemId,
+            threadId,
+            runId,
+            nodeId: idAllocator.derive.rootNode({ runId }),
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "compaction",
+            driver: CODEX_DRIVER,
+            status: "completed",
+            title: "Context compacted",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+        yield* Deferred.await(compactionCompleted);
+        yield* TestClock.adjust("3 minutes");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId,
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        const terminal = yield* Deferred.await(terminalReceived);
+        assert.equal(terminal.type, "turn.terminal");
+
+        yield* Fiber.interrupt(subscriberFiber);
+        yield* subscription.close;
+        // Normal idle reclamation resumes after turn.terminal.
+        yield* TestClock.adjust("130 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            compactThread() {
+              compactReceivers.push(this.providerSessionId);
+              return Effect.void;
+            },
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 does not unload a compacting thread on a shared session while a sibling thread is busy",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const unloads = yield* Queue.unbounded<string>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadA = ThreadId.make("thread-provider-session-manager-shared-compact-a");
+        const threadB = ThreadId.make("thread-provider-session-manager-shared-compact-b");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const providerThreadA = makeProviderThread({
+          idAllocator,
+          threadId: threadA,
+          providerSessionId,
+          nativeThreadId: "native-shared-compact-a",
+          now,
+        });
+        const providerThreadB = makeProviderThread({
+          idAllocator,
+          threadId: threadB,
+          providerSessionId,
+          nativeThreadId: "native-shared-compact-b",
+          now,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: threadA, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: threadB, now }),
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId: threadA,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* manager.open({
+          threadId: threadB,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        const makeTurnInput = (
+          threadId: ThreadId,
+          providerThread: OrchestrationV2ProviderThread,
+          ordinal: number,
+          text: string,
+        ) =>
+          Effect.gen(function* () {
+            const runId = idAllocator.derive.run({ threadId, ordinal });
+            return {
+              appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+              threadId,
+              runId,
+              runOrdinal: ordinal,
+              providerTurnOrdinal: 1,
+              attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+              rootNodeId: idAllocator.derive.rootNode({ runId }),
+              providerThread,
+              message: {
+                createdBy: "user" as const,
+                creationSource: "web" as const,
+                messageId: yield* idAllocator.allocate.message({ threadId, ordinal }),
+                text,
+                attachments: [],
+              },
+              modelSelection,
+              runtimePolicy,
+            };
+          });
+
+        // Complete an earlier turn on thread A so an idle thread-unload timer is armed before compacting.
+        yield* runtime.startTurn(yield* makeTurnInput(threadA, providerThreadA, 1, "hello"));
+        yield* runtime.startTurn(yield* makeTurnInput(threadB, providerThreadB, 1, "sibling work"));
+        const eventQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const subscription = yield* runtime.subscribeEvents!;
+        const awaitTerminal = (turnId: string) =>
+          subscription.events.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "turn.terminal" && String(event.providerTurnId).includes(turnId),
+            ),
+            Stream.runHead,
+          );
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThreadA.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-shared-a-run-1",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* awaitTerminal("native-shared-a-run-1");
+
+        // Start manual /compact on thread A while thread B stays busy on the shared session.
+        yield* runtime.compactThread!(
+          yield* makeTurnInput(threadA, providerThreadA, 2, "/compact"),
+        );
+        yield* TestClock.adjust("3 minutes");
+        assert.isTrue(Option.isNone(yield* Queue.poll(unloads)));
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, []);
+
+        // A late/duplicate terminal for ordinal 1 must not clear ordinal 2's busy protection.
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThreadA.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-shared-a-run-1-dup",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* awaitTerminal("native-shared-a-run-1-dup");
+        yield* TestClock.adjust("3 minutes");
+        assert.isTrue(Option.isNone(yield* Queue.poll(unloads)));
+
+        // Completing thread A's compaction lets thread A unload on idle while thread B keeps the session live.
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThreadA.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-shared-a-run-2",
+          }),
+          runOrdinal: 2,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* awaitTerminal("native-shared-a-run-2");
+        yield* TestClock.adjust("65 seconds");
+        assert.equal(yield* Queue.take(unloads), "unload:native-shared-compact-a");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThreadB.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-shared-b-run-1",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* awaitTerminal("native-shared-b-run-1");
+        yield* subscription.close;
+        yield* TestClock.adjust("65 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            unloads,
+            compactThread: () => Effect.void,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 cleans up compactThread on start failure, start interruption, user stop, failed terminal, and preserves missing compactThread",
+  () =>
+    Effect.gen(function* () {
+      // 1. Missing compactThread / resumeTurn remain undefined on adapters that omit them.
+      const omitState = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-compact-omitted");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.isUndefined(runtime.compactThread);
+        assert.isFalse("compactThread" in runtime);
+        assert.isUndefined(runtime.resumeTurn);
+        assert.isFalse("resumeTurn" in runtime);
+      }).pipe(
+        Effect.provide(layerTest({ state: omitState, idleTimeoutMs: 60_000 })),
+        Effect.scoped,
+      );
+
+      // 2. Start failure propagates network/protocol errors, clears busy mark, and forgets loaded thread cache.
+      const failState = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-compact-fail");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: `native-${threadId}`,
+        });
+        yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        assert.equal((yield* Ref.get(failState)).resumeCount, 1);
+
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const error = yield* Effect.flip(
+          runtime.compactThread!({
+            appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+            threadId,
+            runId,
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+            rootNodeId: idAllocator.derive.rootNode({ runId }),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+              text: "/compact",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          }),
+        );
+        assert.equal(error._tag, "ProviderAdapterProtocolError");
+        assert.include(error.detail, "os error 10054");
+
+        // Loaded thread cache was forgotten, so a subsequent resume reloads natively.
+        yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        assert.equal((yield* Ref.get(failState)).resumeCount, 2);
+
+        // Busy mark was cleared on failure so normal idle reclamation still works.
+        yield* TestClock.adjust("5 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+
+        // Calling compactThread on a released runtime fails instead of running on a torn-down session.
+        const staleError = yield* Effect.flip(
+          runtime.compactThread!({
+            appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+            threadId,
+            runId,
+            runOrdinal: 2,
+            providerTurnOrdinal: 1,
+            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+            rootNodeId: idAllocator.derive.rootNode({ runId }),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 2 }),
+              text: "/compact",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          }),
+        );
+        assert.equal(staleError._tag, "ProviderAdapterTurnStartError");
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state: failState,
+            idleTimeoutMs: 1_000,
+            compactThread: () =>
+              Effect.fail(
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CODEX_DRIVER,
+                  detail: "stream disconnected before completion: os error 10054",
+                }),
+              ),
+          }),
+        ),
+        Effect.scoped,
+      );
+
+      // 3. Start interruption, user interrupt + interrupted terminal, and failed terminal all clean up properly.
+      const interruptState = yield* Ref.make(emptyState);
+      const compactStarted = yield* Deferred.make<void>();
+      const holdFirstCompact = yield* Ref.make(true);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-compact-lifecycle");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: `native-${threadId}`,
+        });
+        const makeCompactInput = (ordinal: number) =>
+          Effect.gen(function* () {
+            const runId = idAllocator.derive.run({ threadId, ordinal });
+            return {
+              appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+              threadId,
+              runId,
+              runOrdinal: ordinal,
+              providerTurnOrdinal: 1,
+              attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+              rootNodeId: idAllocator.derive.rootNode({ runId }),
+              providerThread,
+              message: {
+                createdBy: "user" as const,
+                creationSource: "web" as const,
+                messageId: yield* idAllocator.allocate.message({ threadId, ordinal }),
+                text: "/compact",
+                attachments: [],
+              },
+              modelSelection,
+              runtimePolicy,
+            };
+          });
+
+        // Start interrupted mid-flight releases its busy mark.
+        const interruptedStart = yield* runtime.compactThread!(yield* makeCompactInput(1)).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(compactStarted);
+        yield* Fiber.interrupt(interruptedStart);
+        yield* Ref.set(holdFirstCompact, false);
+
+        // Run 2: user stops via interruptTurn; remains busy until interrupted terminal arrives.
+        const eventQueue = (yield* Ref.get(interruptState)).eventQueues.get(
+          String(providerSessionId),
+        )!;
+        const subscription = yield* runtime.subscribeEvents!;
+        yield* runtime.compactThread!(yield* makeCompactInput(2));
+        const turn2 = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "native-compact-interrupted",
+        });
+        yield* runtime.interruptTurn({ providerThread, providerTurnId: turn2 });
+        yield* TestClock.adjust("5 seconds");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: turn2,
+          runOrdinal: 2,
+          status: "interrupted",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* subscription.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        );
+
+        // Run 3: failed terminal clears busy mark so the session idles out.
+        yield* runtime.compactThread!(yield* makeCompactInput(3));
+        const turn3 = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "native-compact-failed",
+        });
+        yield* TestClock.adjust("5 seconds");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: turn3,
+          runOrdinal: 3,
+          status: "failed",
+          failure: makeProviderFailure({
+            message: "stream disconnected before completion: os error 10054",
+            class: "transport_error",
+          }),
+          threadDisposition: "reusable",
+        });
+        yield* subscription.events.pipe(
+          Stream.filter(
+            (event) => event.type === "turn.terminal" && event.providerTurnId === turn3,
+          ),
+          Stream.runHead,
+        );
+        yield* subscription.close;
+        yield* TestClock.adjust("5 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state: interruptState,
+            idleTimeoutMs: 1_000,
+            compactThread: () =>
+              Ref.get(holdFirstCompact).pipe(
+                Effect.flatMap((shouldHold) =>
+                  shouldHold
+                    ? Deferred.succeed(compactStarted, undefined).pipe(Effect.andThen(Effect.never))
+                    : Effect.void,
+                ),
+              ),
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 protects resumeTurn from idle release until turn.terminal and cleans up on start failure",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const resumeReceivers: Array<ProviderSessionId> = [];
+      const failNext = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-resume-turn-busy");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.isDefined(runtime.resumeTurn);
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: `native-${threadId}`,
+        });
+        const makeResumeInput = (ordinal: number) =>
+          Effect.gen(function* () {
+            const runId = idAllocator.derive.run({ threadId, ordinal });
+            return {
+              appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+              threadId,
+              runId,
+              runOrdinal: ordinal,
+              providerTurnOrdinal: 1,
+              attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+              rootNodeId: idAllocator.derive.rootNode({ runId }),
+              providerThread,
+              messageId: yield* idAllocator.allocate.message({ threadId, ordinal }),
+              modelSelection,
+              runtimePolicy,
+            };
+          });
+
+        const subscription = yield* runtime.subscribeEvents!;
+        yield* runtime.resumeTurn!(yield* makeResumeInput(1));
+        assert.deepEqual(resumeReceivers, [providerSessionId]);
+
+        // Stays busy past default 120s idle timeout while silent.
+        yield* TestClock.adjust("3 minutes");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        const eventQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const turn1 = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "native-resume-turn-1",
+        });
+        yield* Queue.offer(eventQueue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: turn1,
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* subscription.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        );
+        yield* subscription.close;
+
+        // Failed resumeTurn clears busy mark so the session still idles out.
+        yield* Ref.set(failNext, true);
+        const error = yield* Effect.flip(runtime.resumeTurn!(yield* makeResumeInput(2)));
+        assert.equal(error._tag, "ProviderAdapterProtocolError");
+        yield* TestClock.adjust("130 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            resumeTurn() {
+              resumeReceivers.push(this.providerSessionId);
+              return Ref.get(failNext).pipe(
+                Effect.flatMap((shouldFail) =>
+                  shouldFail
+                    ? Effect.fail(
+                        new ProviderAdapter.ProviderAdapterProtocolError({
+                          driver: CODEX_DRIVER,
+                          detail: "resume failed",
+                        }),
+                      )
+                    : Effect.void,
+                ),
+              );
+            },
           }),
         ),
         Effect.scoped,
